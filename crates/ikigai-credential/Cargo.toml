@@ -11,9 +11,9 @@ keywords = ["ikigai", "credentials", "open-badges", "rdf", "roc"]
 categories = ["wasm", "cryptography"]
 
 [dependencies]
-ikigai-jsonld = "0.5.3"
+ikigai-jsonld = "0.6.0"
 ikigai-rdf = { version = "0.7.0", default-features = false }
-ikigai-sign = "0.6.2"
+ikigai-sign = "0.7.0"
 json-ld = { version = "0.21", default-features = false }
 rdf-types = "0.22"
 oxrdf = "0.3"
@@ -22,7 +22,8 @@ sha2 = "0.10"
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 ed25519-dalek = "2"
 oxsdatatypes = "0.2"
-ikigai-core = "0.4.3"
+# Core 0.5 cascade: 0.5.7 enables clean reuse by default.
+ikigai-core = "0.5.7"
 async-trait = "0.1"
 base64 = "0.22"
 oxrdfio = "0.2"
@@ -33,6 +34,6 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8", "pem"] }
-ikigai-log = "0.14.2"
+ikigai-log = "0.15.0"
 ssi = "0.16"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

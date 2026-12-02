@@ -21,7 +21,7 @@
 <https://ikigai-rs.dev/ns/credential> a owl:Ontology ;
     rdfs:label "ikigai-credential vocabulary" ;
     rdfs:comment "The terms ikigai-credential emits under its own namespace: the class of its ikigai-log entry for an issued credential, and that entry's columns. It never describes the credential's subject." ;
-    owl:versionInfo "0.1.0" .
+    owl:versionInfo "0.2.0" .
 
 # Issuance is written from log:info, the day-to-day default. Not log:always: ikigai-log reserves
 # that level for the markers it writes itself, and urn:log:write refuses a caller's entry in one.
