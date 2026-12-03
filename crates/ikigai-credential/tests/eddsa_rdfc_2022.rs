@@ -2,8 +2,10 @@
 //! credential issued and verified here. No network: contexts come from ikigai-jsonld's pins.
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
-use ikigai_credential::{canonicalize, hash_data, issue, verify, ProofOptions, Signer, Verdict};
-use ikigai_sign::multikey::{multibase_decode, multibase_encode, multikey_decode};
+use ikigai_credential::{
+    canonicalize, hash_data, issue, verify, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict,
+};
+use ikigai_sign::multikey::{multibase_decode, multibase_encode, multikey_decode, multikey_encode};
 use serde_json::{json, Value};
 
 const VECTOR: &str = concat!(
@@ -31,8 +33,8 @@ fn vector_keys() -> (SigningKey, VerifyingKey) {
 
 struct Key(SigningKey);
 impl Signer for Key {
-    fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
-        Ok(self.0.sign(message).to_bytes())
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
     }
 }
 
@@ -68,7 +70,10 @@ fn w3c_vector_hash_and_signature_match_the_published_values() {
         vector("sigBTC58DataInt.txt").trim()
     );
     public
-        .verify_strict(&combined, &ed25519_dalek::Signature::from_bytes(&signature))
+        .verify_strict(
+            &combined,
+            &ed25519_dalek::Signature::from_slice(&signature).unwrap(),
+        )
         .unwrap();
 }
 
@@ -122,18 +127,23 @@ fn keys() -> (Key, VerifyingKey) {
 }
 
 fn check(secured: &Value, now: &str, public: VerifyingKey) -> Verdict {
-    verify(secured.to_string().as_bytes(), now, |method, valid_from| {
-        assert_eq!(method, "did:web:iriref.org#key-1");
-        assert_eq!(valid_from, Some("2026-11-01T00:00:00Z"));
-        Ok(public)
-    })
+    verify(
+        secured.to_string().as_bytes(),
+        now,
+        &Suites::default(),
+        |method, valid_from| {
+            assert_eq!(method, "did:web:iriref.org#key-1");
+            assert_eq!(valid_from, Some("2026-11-01T00:00:00Z"));
+            Ok(multikey_encode(&public))
+        },
+    )
     .unwrap()
 }
 
 #[test]
 fn an_open_badge_issued_here_verifies_here() {
     let (signer, public) = keys();
-    let secured = issue(&badge(), &options(), &signer).unwrap();
+    let secured = issue(&badge(), &EddsaRdfc2022, &options(), &signer).unwrap();
     assert_eq!(secured["proof"]["cryptosuite"], "eddsa-rdfc-2022");
     assert!(secured["proof"]["proofValue"]
         .as_str()
@@ -141,7 +151,7 @@ fn an_open_badge_issued_here_verifies_here() {
         .starts_with('z'));
     assert_eq!(
         check(&secured, "2026-11-27T12:00:00Z", public),
-        Verdict::Valid
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
     );
 }
 
@@ -159,7 +169,7 @@ fn issued_badge_canonicalizes_in_json_ld_safe_mode_with_no_blank_nodes() {
 #[test]
 fn a_changed_badge_does_not_verify() {
     let (signer, public) = keys();
-    let mut secured = issue(&badge(), &options(), &signer).unwrap();
+    let mut secured = issue(&badge(), &EddsaRdfc2022, &options(), &signer).unwrap();
     secured["name"] = json!("Advanced RDF");
     assert!(matches!(
         check(&secured, "2026-11-27T12:00:00Z", public),
@@ -171,7 +181,7 @@ fn a_changed_badge_does_not_verify() {
 fn another_key_does_not_verify() {
     let (signer, _) = keys();
     let other = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
-    let secured = issue(&badge(), &options(), &signer).unwrap();
+    let secured = issue(&badge(), &EddsaRdfc2022, &options(), &signer).unwrap();
     assert!(matches!(
         check(&secured, "2026-11-27T12:00:00Z", other),
         Verdict::Invalid(_)
@@ -183,10 +193,10 @@ fn the_validity_window_is_checked() {
     let (signer, public) = keys();
     let mut unsecured = badge();
     unsecured["validUntil"] = json!("2027-01-01T00:00:00Z");
-    let secured = issue(&unsecured, &options(), &signer).unwrap();
+    let secured = issue(&unsecured, &EddsaRdfc2022, &options(), &signer).unwrap();
     assert_eq!(
         check(&secured, "2026-12-01T00:00:00Z", public),
-        Verdict::Valid
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
     );
     let early = check(&secured, "2026-10-01T00:00:00Z", public);
     assert_eq!(
@@ -205,7 +215,7 @@ fn safe_mode_refuses_an_undefined_term() {
     let (signer, _) = keys();
     let mut unsecured = badge();
     unsecured["favoriteColor"] = json!("green");
-    let err = issue(&unsecured, &options(), &signer).unwrap_err();
+    let err = issue(&unsecured, &EddsaRdfc2022, &options(), &signer).unwrap_err();
     eprintln!("{err}");
     assert!(matches!(err, ikigai_credential::Error::Input(_)), "{err}");
 }
@@ -218,7 +228,7 @@ fn a_node_without_an_id_is_refused() {
         .as_object_mut()
         .unwrap()
         .remove("id");
-    let err = issue(&unsecured, &options(), &signer).unwrap_err();
+    let err = issue(&unsecured, &EddsaRdfc2022, &options(), &signer).unwrap_err();
     assert_eq!(
         err.to_string(),
         "The credential has a node without an id; give every node an id before issuing."
@@ -233,7 +243,7 @@ fn an_unpinned_context_is_refused_without_a_fetch() {
         "https://www.w3.org/ns/credentials/v2",
         "https://example.com/ctx"
     ]);
-    let err = issue(&unsecured, &options(), &signer).unwrap_err();
+    let err = issue(&unsecured, &EddsaRdfc2022, &options(), &signer).unwrap_err();
     eprintln!("{err}");
     assert!(matches!(err, ikigai_credential::Error::Input(_)), "{err}");
 }
@@ -246,11 +256,16 @@ fn window(valid_from: &str, valid_until: Option<&str>, now: &str) -> Verdict {
     if let Some(until) = valid_until {
         unsecured["validUntil"] = json!(until);
     }
-    let secured = issue(&unsecured, &options(), &signer).unwrap();
-    verify(secured.to_string().as_bytes(), now, |_, from| {
-        assert_eq!(from, Some(valid_from));
-        Ok(public)
-    })
+    let secured = issue(&unsecured, &EddsaRdfc2022, &options(), &signer).unwrap();
+    verify(
+        secured.to_string().as_bytes(),
+        now,
+        &Suites::default(),
+        |_, from| {
+            assert_eq!(from, Some(valid_from));
+            Ok(multikey_encode(&public))
+        },
+    )
     .unwrap()
 }
 
@@ -261,10 +276,13 @@ const ENDED: &str = "The credential is not valid: its validity period has ended.
 fn fractional_seconds_are_accepted_and_compared() {
     let from = "2026-11-01T00:00:00.000Z";
     let until = Some("2026-12-01T00:00:00.5Z");
-    assert_eq!(window(from, until, "2026-11-15T00:00:00Z"), Verdict::Valid);
+    assert_eq!(
+        window(from, until, "2026-11-15T00:00:00Z"),
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
+    );
     assert_eq!(
         window(from, until, "2026-12-01T00:00:00.25Z"),
-        Verdict::Valid
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
     );
     assert_eq!(
         window(from, until, "2026-12-01T00:00:00.75Z").sentence(),
@@ -280,8 +298,14 @@ fn fractional_seconds_are_accepted_and_compared() {
 fn a_positive_offset_is_compared_as_an_instant() {
     // 01:00 at +02:00 is 23:00 the day before in UTC: a string comparison gets both wrong.
     let from = "2026-11-01T01:00:00+02:00";
-    assert_eq!(window(from, None, "2026-10-31T23:30:00Z"), Verdict::Valid);
-    assert_eq!(window(from, None, "2026-10-31T23:00:00Z"), Verdict::Valid);
+    assert_eq!(
+        window(from, None, "2026-10-31T23:30:00Z"),
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
+    );
+    assert_eq!(
+        window(from, None, "2026-10-31T23:00:00Z"),
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
+    );
     assert_eq!(
         window(from, None, "2026-10-31T22:30:00Z").sentence(),
         NOT_STARTED
@@ -293,8 +317,14 @@ fn a_negative_offset_is_compared_as_an_instant() {
     // 20:00 at -05:00 is 01:00 the next day in UTC.
     let from = "2026-11-01T00:00:00Z";
     let until = Some("2026-11-30T20:00:00-05:00");
-    assert_eq!(window(from, until, "2026-12-01T00:30:00Z"), Verdict::Valid);
-    assert_eq!(window(from, until, "2026-12-01T01:00:00Z"), Verdict::Valid);
+    assert_eq!(
+        window(from, until, "2026-12-01T00:30:00Z"),
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
+    );
+    assert_eq!(
+        window(from, until, "2026-12-01T01:00:00Z"),
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
+    );
     assert_eq!(
         window(from, until, "2026-12-01T01:30:00Z").sentence(),
         ENDED
@@ -308,7 +338,7 @@ fn the_verifier_clock_may_be_in_another_offset() {
     // 21:30 at -03:00 is 00:30 the next day in UTC.
     assert_eq!(
         window(from, until, "2026-10-31T21:30:00-03:00"),
-        Verdict::Valid
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
     );
     // 01:30 at +02:00 is 23:30 the day before in UTC.
     assert_eq!(
@@ -321,7 +351,7 @@ fn the_verifier_clock_may_be_in_another_offset() {
     );
     assert_eq!(
         window(from, until, "2026-12-01T01:30:00+02:00"),
-        Verdict::Valid
+        Verdict::Valid(EddsaRdfc2022::NAME.into())
     );
 }
 
@@ -348,11 +378,12 @@ fn a_date_time_with_no_timezone_is_refused() {
          such as 2026-11-01T00:00:00Z."
     );
     let (signer, public) = keys();
-    let secured = issue(&badge(), &options(), &signer).unwrap();
+    let secured = issue(&badge(), &EddsaRdfc2022, &options(), &signer).unwrap();
     let err = verify(
         secured.to_string().as_bytes(),
         "2026-11-15T00:00:00",
-        |_, _| Ok(public),
+        &Suites::default(),
+        |_, _| Ok(multikey_encode(&public)),
     )
     .unwrap_err();
     assert_eq!(

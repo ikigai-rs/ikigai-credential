@@ -1,5 +1,6 @@
 //! The `urn:credential:*` resources: the issuer, the achievement, the credential atom, the
-//! sealed issue Sink and the open verifier, bound by [`space`].
+//! sealed issue Sink and the open verifier, bound by [`space`] (or [`space_with`], to name the
+//! cryptosuites).
 //!
 //! | Name | Verb | Requires |
 //! |---|---|---|
@@ -11,27 +12,31 @@
 //!
 //! The issue Sink is sealed by state: it answers `Conflict` unless the enrollment's completion
 //! rule holds, and once an enrollment has its credential it answers `Conflict` naming it. It
-//! signs through the kernel: the 64-byte `eddsa-rdfc-2022` message goes to ikigai-sign's
-//! `urn:sign:sign` with the issuer's key IRI (a resource in ikigai-secret), so the key never
-//! enters this module. The credential it writes is an atom: written once, never changed. Each
-//! issuance then writes one ikigai-log entry through `urn:log:write` ([`ISSUANCE_CLASS`], about
-//! the credential's public IRI, with the enrollment and the issuer; ikigai-log attributes it to
-//! the caller's principal), and never the subject's email, hash or did:key.
+//! signs through the kernel: the message of the cryptosuite the issuer's key is configured for
+//! ([`IssuerKey::cryptosuite`], `eddsa-rdfc-2022` today) goes to ikigai-sign's `urn:sign:sign`
+//! with the issuer's key IRI (a resource in ikigai-secret), so the key never enters this
+//! module. The verifier dispatches on the proof's `cryptosuite` and refuses one the host does
+//! not support, naming it and the ones it does. The credential it writes is an atom: written
+//! once, never changed. Each issuance then writes one ikigai-log entry through `urn:log:write`
+//! ([`ISSUANCE_CLASS`], about the credential's public IRI, with the enrollment and the issuer;
+//! ikigai-log attributes it to the caller's principal), and never the subject's email, hash or
+//! did:key.
 //!
 //! The credential's public IRI comes from the host's per-issuer template, expanded here:
 //! ikigai-name 0.9.0 resolves and administers namespaces but has no resource that mints a single
 //! IRI. The status list is ledger #4146.
 
-use crate::{parse_bounded, parse_stamp, prepare, ProofOptions, Verdict};
+use crate::{
+    parse_bounded, parse_stamp, prepare, quoted, Cryptosuite, ProofOptions, Suites, Verdict,
+};
 use async_trait::async_trait;
 use base64::Engine as _;
-use ed25519_dalek::{Signature, VerifyingKey};
 use ikigai_core::{
     ArgRef, ArgSpec, Bindings, Description, Endpoint, EndpointSpace, Error as CoreError,
     FailureClass, InputGroup, Invocation, Iri, ReprType, Representation, Request,
     Result as CoreResult, UriTemplate, Verb, PRINCIPAL_SCOPE_PREFIX,
 };
-use ikigai_sign::multikey::{did_key_resolve, multikey_decode, DID_KEY_PREFIX};
+use ikigai_sign::multikey::{did_key_resolve, multikey_encode, DID_KEY_PREFIX};
 use oxsdatatypes::{DateTime, DayTimeDuration};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -130,7 +135,11 @@ pub struct IssuerConfig {
 pub struct IssuerKey {
     /// The fragment of the verification method: `key-1` names `did:web:iriref.org#key-1`.
     pub fragment: String,
-    /// The public key, an Ed25519 Multikey (`z6Mk…`).
+    /// The cryptosuite this key signs with, for example `eddsa-rdfc-2022`: one of the host's
+    /// [`Suites`]. The key's type follows from it, and a proof of another cryptosuite does not
+    /// verify with this key.
+    pub cryptosuite: String,
+    /// The public key, a Multikey of the cryptosuite's key type (`z6Mk…` for Ed25519).
     pub public_key_multibase: String,
     /// The IRI of the private key in ikigai-secret, which `urn:sign:sign` reads through the
     /// kernel. This module never reads it.
@@ -219,14 +228,26 @@ struct Checked {
     completion: UriTemplate,
     credential_iri: BTreeMap<String, UriTemplate>,
     store: Arc<dyn AtomStore>,
+    suites: Suites,
 }
 
-/// Bind the five resources over `config`, keeping issued credentials in `store`.
+/// Bind the five resources over `config`, keeping issued credentials in `store`, with the
+/// cryptosuites this crate implements ([`Suites::default`]).
 ///
 /// The space is built from configuration, so it stays anonymous: the host names what it builds.
 /// A host binds ikigai-sign's `space()` (and its keystore) beside it, so `urn:sign:sign`
 /// resolves.
 pub fn space(config: Config, store: Arc<dyn AtomStore>) -> Result<EndpointSpace, ConfigError> {
+    space_with(config, store, Suites::default())
+}
+
+/// [`space`], issuing and verifying with `suites`: each issuer key names one of them, and the
+/// verifier accepts a proof of exactly these.
+pub fn space_with(
+    config: Config,
+    store: Arc<dyn AtomStore>,
+    suites: Suites,
+) -> Result<EndpointSpace, ConfigError> {
     let template = |what: &str, source: &str, vars: &[&str]| {
         let parsed = UriTemplate::parse(source).map_err(|e| {
             ConfigError(format!(
@@ -258,10 +279,21 @@ pub fn space(config: Config, store: Arc<dyn AtomStore>) -> Result<EndpointSpace,
             )));
         }
         for key in &issuer.keys {
-            multikey_decode(&key.public_key_multibase).map_err(|e| {
+            let Some(suite) = suites.get(&key.cryptosuite) else {
+                return Err(ConfigError(format!(
+                    "The key {}#{} names the cryptosuite {}, which this host does not support; it supports {}.",
+                    issuer.did,
+                    key.fragment,
+                    quoted(&key.cryptosuite),
+                    suites.listed()
+                )));
+            };
+            suite.public_key(&key.public_key_multibase).map_err(|e| {
                 ConfigError(format!(
-                    "The key {}#{} is not an Ed25519 Multikey: {e}",
-                    issuer.did, key.fragment
+                    "The key {}#{} is not a key for {}: {e}.",
+                    issuer.did,
+                    key.fragment,
+                    suite.name()
                 ))
             })?;
             if let Some(expires) = &key.expires {
@@ -287,6 +319,7 @@ pub fn space(config: Config, store: Arc<dyn AtomStore>) -> Result<EndpointSpace,
         completion,
         credential_iri,
         store,
+        suites,
     });
     let bind = |space: EndpointSpace, pattern: &str, endpoint: Arc<dyn Endpoint>| {
         space.bind(
@@ -610,7 +643,7 @@ impl Endpoint for Credential {
         Description::new("credential")
             .title("Issued credential")
             .summary(
-                "An issued Open Badges 3.0 credential with its eddsa-rdfc-2022 proof: an atom, \
+                "An issued Open Badges 3.0 credential with its Data Integrity proof: an atom, \
                  written once by the issue Sink and never changed. Requires \
                  urn:cap:credential:read.",
             )
@@ -796,14 +829,15 @@ fn sig_field(graph: &[u8], predicate: &str) -> CoreResult<String> {
     })
 }
 
-/// Ask `urn:sign:sign` for the Ed25519 signature over `message` with `key`, and check that it
-/// is the issuer's published key that signed.
+/// Ask `urn:sign:sign` for `suite`'s signature over `message` with `key`, and check that it is
+/// the issuer's published key that signed.
 async fn sign_through_kernel(
     inv: &Invocation<'_>,
-    message: &[u8; 64],
+    message: &[u8],
     key: &IssuerKey,
-    public: &VerifyingKey,
-) -> CoreResult<[u8; 64]> {
+    suite: &dyn Cryptosuite,
+    public: &[u8],
+) -> CoreResult<Vec<u8>> {
     let request = source(SIGN)?
         .with_arg("in", ArgRef::Inline(message.to_vec()))
         .with_arg("key", ArgRef::Inline(key.secret.as_bytes().to_vec()));
@@ -811,30 +845,26 @@ async fn sign_through_kernel(
     scopes.extend(key.secret_scopes.iter().cloned());
     let graph = inv.issue_attenuated(request, scopes).await?.bytes;
     let b64 = base64::engine::general_purpose::STANDARD;
-    if sig_field(&graph, ikigai_sign::SIG_ALGORITHM)? != "Ed25519" {
+    let algorithm = sig_field(&graph, ikigai_sign::SIG_ALGORITHM)?;
+    if algorithm != suite.algorithm() {
         return Err(CoreError::Endpoint(format!(
-            "The key {} is not an Ed25519 key; eddsa-rdfc-2022 needs one.",
-            key.secret
+            "The key {} is not an {} key; {} needs one.",
+            key.secret,
+            suite.algorithm(),
+            suite.name()
         )));
     }
-    let signer = b64
-        .decode(sig_field(&graph, ikigai_sign::SIG_SIGNER)?)
-        .unwrap_or_default();
-    if signer != public.as_bytes() {
-        return Err(CoreError::Endpoint(format!(
-            "The key {} does not match the issuer's published key {}; fix the key history.",
-            key.secret, key.public_key_multibase
-        )));
-    }
-    let value = b64
+    let signature = b64
         .decode(sig_field(&graph, ikigai_sign::SIG_VALUE)?)
         .unwrap_or_default();
-    let signature: [u8; 64] = value
-        .try_into()
-        .map_err(|_| CoreError::Endpoint(format!("The signature from {SIGN} is not 64 bytes.")))?;
-    public
-        .verify_strict(message, &Signature::from_bytes(&signature))
-        .map_err(|_| CoreError::Endpoint(format!("The signature from {SIGN} does not verify.")))?;
+    // The published key must be the one that signed: a signature that does not verify with it
+    // came from another key (or is not a signature at all).
+    suite.verify(public, message, &signature).map_err(|_| {
+        CoreError::Endpoint(format!(
+            "The key {} does not match the issuer's published key {}; fix the key history.",
+            key.secret, key.public_key_multibase
+        ))
+    })?;
     Ok(signature)
 }
 
@@ -912,7 +942,13 @@ impl Endpoint for Issue {
         let at = parse_stamp(&now)
             .map_err(|_| CoreError::Endpoint("The clock is out of range.".into()))?;
         let key = self.signing_key(issuer, &at)?;
-        let public = multikey_decode(&key.public_key_multibase).expect("checked at configuration");
+        let suite = shared
+            .suites
+            .get(&key.cryptosuite)
+            .expect("checked at configuration");
+        let public = suite
+            .public_key(&key.public_key_multibase)
+            .expect("checked at configuration");
 
         let achievement = source(&format!(
             "urn:credential:achievement:course:{course}:release:{release}"
@@ -962,9 +998,9 @@ impl Endpoint for Issue {
             verification_method: format!("{}#{}", issuer.did, key.fragment),
             proof_purpose: "assertionMethod".into(),
         };
-        let prepared =
-            prepare(&credential, &options).map_err(|e| CoreError::Endpoint(e.to_string()))?;
-        let signature = sign_through_kernel(inv, &prepared.message, key, &public).await?;
+        let prepared = prepare(&credential, suite, &options)
+            .map_err(|e| CoreError::Endpoint(e.to_string()))?;
+        let signature = sign_through_kernel(inv, &prepared.message, key, suite, &public).await?;
         let secured = prepared.secure(&signature);
         let bytes = serde_json::to_vec(&secured).expect("JSON serializes");
         match shared.store.put_once(enrollment, &id, bytes) {
@@ -993,12 +1029,12 @@ impl Endpoint for Issue {
         let mut description = Description::new("issue")
             .title("Issue a credential")
             .summary(
-                "Issue the Open Badges 3.0 credential for an enrollment, signed with \
-                 eddsa-rdfc-2022 through urn:sign:sign. Sealed: Conflict unless the \
-                 enrollment's completion rule holds, and Conflict once it has its credential. \
-                 The holder gives their display name and either a did:key they control or an \
-                 email, which is salted and hashed; evidence is only what they choose to make \
-                 public. Answers the new credential atom's name.",
+                "Issue the Open Badges 3.0 credential for an enrollment, signed through \
+                 urn:sign:sign with the cryptosuite the issuer's key is configured for. \
+                 Sealed: Conflict unless the enrollment's completion rule holds, and Conflict \
+                 once it has its credential. The holder gives their display name and either a \
+                 did:key they control or an email, which is salted and hashed; evidence is \
+                 only what they choose to make public. Answers the new credential atom's name.",
             )
             .verb(Verb::Sink)
             .requires(CAP_ISSUE)
@@ -1063,9 +1099,15 @@ fn did_of(method: &str) -> &str {
 }
 
 impl Checked {
-    /// The issuer key `method` named as of `valid_from`, from the key history; a `did:key` is
-    /// its own key. Nothing is fetched.
-    fn key_as_of(&self, method: &str, valid_from: Option<&str>) -> Result<VerifyingKey, String> {
+    /// The issuer key `method` named as of `valid_from`, from the key history, as a Multikey; a
+    /// `did:key` is its own key. A key configured for another cryptosuite than the proof's is
+    /// refused. Nothing is fetched.
+    fn key_as_of(
+        &self,
+        method: &str,
+        valid_from: Option<&str>,
+        cryptosuite: &str,
+    ) -> Result<String, String> {
         if method.starts_with(DID_KEY_PREFIX) {
             let resolved = did_key_resolve(method)
                 .map_err(|e| format!("its did:key {method} is not usable: {e}"))?;
@@ -1074,7 +1116,7 @@ impl Checked {
                     "its verification method {method} is not the did:key's own key."
                 ));
             }
-            return Ok(resolved.key);
+            return Ok(multikey_encode(&resolved.key));
         }
         let did = did_of(method);
         let fragment = method.split_once('#').map(|(_, f)| f);
@@ -1091,6 +1133,13 @@ impl Checked {
         if key.revoked {
             return Err(format!("its issuer's key {method} was revoked."));
         }
+        if key.cryptosuite != cryptosuite {
+            return Err(format!(
+                "its issuer's key {method} signs with {}, not with its proof's cryptosuite {}.",
+                key.cryptosuite,
+                quoted(cryptosuite)
+            ));
+        }
         if let Some(expires) = &key.expires {
             let Some(from) = valid_from else {
                 return Err(format!(
@@ -1106,7 +1155,7 @@ impl Checked {
                 ));
             }
         }
-        multikey_decode(&key.public_key_multibase).map_err(|e| e.to_string())
+        Ok(key.public_key_multibase.clone())
     }
 }
 
@@ -1147,11 +1196,15 @@ impl Endpoint for VerifyResource {
             detail: e.to_string(),
         };
         let document = parse_bounded(bytes).map_err(invalid_input)?;
-        let method = document
-            .get("proof")
-            .and_then(|p| p.get("verificationMethod"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let proof_text = |key: &str| {
+            document
+                .get("proof")
+                .and_then(|p| p.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let method = proof_text("verificationMethod");
+        let cryptosuite = proof_text("cryptosuite");
         let verdict = match issuer_id(&document) {
             None => Verdict::Invalid("it names no issuer.".into()),
             Some(issuer) if !method.is_empty() && did_of(method) != issuer => {
@@ -1160,8 +1213,10 @@ impl Endpoint for VerifyResource {
                     did_of(method)
                 ))
             }
-            Some(_) => crate::verify(bytes, &now, |m, from| self.0.key_as_of(m, from))
-                .map_err(invalid_input)?,
+            Some(_) => crate::verify(bytes, &now, &self.0.suites, |m, from| {
+                self.0.key_as_of(m, from, cryptosuite)
+            })
+            .map_err(invalid_input)?,
         };
         let sentence = format!(
             "{} Its status was not checked: status lists are not built yet.",
@@ -1185,8 +1240,9 @@ impl Endpoint for VerifyResource {
         Description::new("verify")
             .title("Verify a credential")
             .summary(
-                "Verify an Open Badges 3.0 credential's eddsa-rdfc-2022 proof: a credential \
-                 in, a verdict sentence out. Checks the proof, that the proof's key belongs to \
+                "Verify an Open Badges 3.0 credential's Data Integrity proof, with the \
+                 cryptosuite it names if this host supports it: a credential in, a verdict \
+                 sentence out. Checks the proof, that the proof's key belongs to \
                  the issuer, the issuer's key as of validFrom from the key history, and the \
                  validity window. Nothing is fetched and nothing records who checked what. \
                  Open: no capability required.",

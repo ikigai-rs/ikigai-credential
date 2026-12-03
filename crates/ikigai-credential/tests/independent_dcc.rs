@@ -12,7 +12,7 @@
 //! 3. `a_badge_dcc_signs_verifies_here` verifies `dcc-signed.json` here, and refuses it changed.
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
-use ikigai_credential::{issue, verify, ProofOptions, Signer, Verdict};
+use ikigai_credential::{issue, verify, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict};
 use ikigai_jsonld::PinnedContextLoader;
 use ikigai_sign::multikey::multikey_encode;
 use json_ld::{IriBuf, Loader};
@@ -77,8 +77,8 @@ fn badge() -> Value {
 
 struct Key(SigningKey);
 impl Signer for Key {
-    fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
-        Ok(self.0.sign(message).to_bytes())
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
     }
 }
 
@@ -111,7 +111,7 @@ async fn export_for_dcc() {
     };
     write(
         "issued.json",
-        &issue(&badge(), &options, &Key(signing.clone())).unwrap(),
+        &issue(&badge(), &EddsaRdfc2022, &options, &Key(signing.clone())).unwrap(),
     );
     write("unsigned.json", &badge());
     write("did.json", &did_document(&signing.verifying_key()));
@@ -141,14 +141,19 @@ fn a_badge_dcc_signs_verifies_here() {
         verify(
             document.to_string().as_bytes(),
             "2026-11-27T12:00:00Z",
+            &Suites::default(),
             |method, _| {
                 assert_eq!(method, METHOD);
-                Ok(public)
+                Ok(multikey_encode(&public))
             },
         )
         .unwrap()
     };
-    assert_eq!(check(&signed), Verdict::Valid, "{signed:#}");
+    assert_eq!(
+        check(&signed),
+        Verdict::Valid(EddsaRdfc2022::NAME.into()),
+        "{signed:#}"
+    );
     let mut changed = signed.clone();
     changed["name"] = "Advanced RDF".into();
     assert!(matches!(check(&changed), Verdict::Invalid(_)));

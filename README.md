@@ -10,7 +10,9 @@ The format is one format: an `OpenBadgeCredential` (which is a VC 2.0), with an 
 proof. The document and the proof configuration are canonicalized with RDFC-1.0, hashed with
 SHA-256, and signed with Ed25519 by [ikigai-sign](https://github.com/ikigai-rs/ikigai-sign); keys
 are Multikey and the signature is base58-btc multibase. No JWT form, and no selective-disclosure
-suite for issuing. Verifying `ecdsa-sd-2023` comes later.
+suite for issuing. Verifying `ecdsa-sd-2023` comes later. The cryptosuite is nonetheless a
+parameter, not a constant, so that a post-quantum suite can be added by configuration once one
+is ready to adopt: see [Cryptosuites, and post-quantum readiness](#cryptosuites-and-post-quantum-readiness).
 
 Status: **the cryptosuite core and the five resources are built; the rest is not.** The crate
 issues and verifies `eddsa-rdfc-2022` proofs over Open Badges 3.0 credentials (`issue`, `verify`),
@@ -33,22 +35,62 @@ built (`resource::space`); the page and the status resources are planned.
 |---|---|
 | `urn:credential:issuer:name:{i}` | an issuer: the Open Badges `Profile` (name, URL, a `did:web` identifier). An open Source. Its key lives in ikigai-secret, never in this module |
 | `urn:credential:achievement:course:{c}:release:{r}` | the `Achievement` for a course release (name, description, criteria, alignment, image), composed from whatever describes that release, read through the kernel. An open Source |
-| `urn:credential:issue:enrollment:{n}` | the issue Sink, requiring `urn:cap:credential:issue`, `urn:cap:sign` and `urn:cap:log:write`. Sealed: it refuses (Conflict) unless the enrollment's completion rule holds, and once the enrollment has its credential; it signs through `urn:sign:sign`, and answers the new atom's name (`text/uri-list`); it writes one `urn:log:write` entry per issuance (who, the enrollment, the credential's IRI; never the subject). Planned: it assigns a status-list index, and gives the credential a persistent IRI through ikigai-name once that offers a minting resource |
+| `urn:credential:issue:enrollment:{n}` | the issue Sink, requiring `urn:cap:credential:issue`, `urn:cap:sign` and `urn:cap:log:write`. Sealed: it refuses (Conflict) unless the enrollment's completion rule holds, and once the enrollment has its credential; it signs through `urn:sign:sign` with the cryptosuite the issuer's key is configured for (and refuses a signature of another algorithm), and answers the new atom's name (`text/uri-list`); it writes one `urn:log:write` entry per issuance (who, the enrollment, the credential's IRI; never the subject). Planned: it assigns a status-list index, and gives the credential a persistent IRI through ikigai-name once that offers a minting resource |
 | `urn:credential:id:{id}` | a credential: an atom, written once by the issue Sink and never changed. A Source requiring `urn:cap:credential:read` |
 | `urn:credential:id:{id}:form:page` | the credential's public page (planned below) |
-| `urn:credential:verify` | the verifier: an open Source. A credential in, a verdict sentence out: the proof, that the proof's key belongs to the issuer, the issuer's key as of `validFrom`, the validity window, and (planned) the status read current |
+| `urn:credential:verify` | the verifier: an open Source. A credential in, a verdict sentence out: the proof, checked with the cryptosuite it names if the host supports it (otherwise a sentence naming it and the supported list), that the proof's key belongs to the issuer and is configured for that cryptosuite, the issuer's key as of `validFrom`, the validity window, and (planned) the status read current |
 | `urn:credential:status:list:{l}` | a Bitstring Status List credential, one per purpose per issuer |
 | `urn:credential:status:credential:{id}:purpose:{p}` | the Sinks that revoke (permanent) or suspend (reversible) one credential |
 
 ### Configuration
 
 The host gives `resource::Config`: its issuers (name, display name, URL, `did:web` identifier, the
-template a credential's public `id` comes from, and the key history: each key's Multikey, the IRI
+template a credential's public `id` comes from, and the key history: each key's cryptosuite
+(`eddsa-rdfc-2022` today), its Multikey, the IRI
 of its private key in ikigai-secret, the scopes reading it needs, and `expires` once retired), and
 two IRI templates the module reads through the kernel: the description of a course release
 (`{course}`, `{release}`) and an enrollment's completion (`{enrollment}`: whether the rule holds,
 the issuer, course, release and the opaque student id). Issued credentials are kept by an
-`AtomStore` the host supplies; `MemoryAtoms` keeps them in memory.
+`AtomStore` the host supplies; `MemoryAtoms` keeps them in memory. The cryptosuites a host
+supports are the `Suites` it passes to `resource::space_with` (`resource::space` uses
+`Suites::default()`, which is `eddsa-rdfc-2022`); a key naming a suite the host lacks is refused
+when the space is built.
+
+## Cryptosuites, and post-quantum readiness
+
+The cryptosuite is a parameter from the start. A `Cryptosuite` is what a Data Integrity
+`*-rdfc-*` suite contributes beyond the shared proof (the `DataIntegrityProof` type, RDFC-1.0
+canonicalization from ikigai-rdf, a base58-btc multibase `proofValue`): its name, the key
+algorithm ikigai-sign signs with, how its Multikey decodes, how the two canonical forms are
+hashed, and how a signature is checked. `issue` takes the suite; `verify` dispatches on the
+proof's `cryptosuite` through the host's `Suites` and refuses any other with a sentence naming it
+and the supported list; each issuer key names its suite in configuration. `eddsa-rdfc-2022` is
+the only suite implemented. A test-only second suite (`tests/support/test_suite.rs`, SHA-512
+hashing, never accepted outside the tests) exercises the dispatch in `tests/cryptosuite.rs` and
+`tests/resources.rs`, so the path a third suite takes is already tested.
+
+**What the W3C has drafted** (checked 2026-12-03): the Verifiable Credentials Working Group's
+[Quantum-Resistant Cryptosuites v1.0](https://www.w3.org/TR/vc-di-quantum-resistant-1.0/) is a
+**First Public Working Draft of 16 June 2026** on the Recommendation track, which says of itself
+"This specification is experimental, do not use it in any production setting." It defines
+`mldsa44-rdfc-2024` and `mldsa44-jcs-2024` (ML-DSA-44, FIPS 204), `slhdsa128-rdfc-2024` and
+`slhdsa128-jcs-2024` (SLH-DSA-SHA2-128s, FIPS 205), `falcon512-rdfc-2024` and
+`falcon512-jcs-2024` (FALCON-512, ahead of NIST's FIPS 206) and `sqisign1-rdfc-2024` and
+`sqisign1-jcs-2024` (SQIsign, a NIST submission), with test vectors in an appendix; the FALCON
+and SQIsign Multikey codes are not yet registered, and the
+[editor's draft](https://w3c.github.io/vc-di-quantum-resistant/) has since changed SQIsign's key
+and signature sizes. The group's [2026 charter](https://www.w3.org/2026/03/vc-wg-charter.html)
+lists the work only as a tentative deliverable. It began as the Credentials Community Group's
+Quantum-Safe Cryptosuites draft.
+
+**The rule for adopting one.** A suite is added here only when its specification is published
+at a stable, dated W3C version that is no longer marked experimental (Candidate Recommendation
+or later), its algorithm is a published NIST standard, it ships test vectors, and the pieces
+come from their homes: the signature algorithm and its Multikey from ikigai-sign, never a copy
+here. It is then pinned by the specification's vectors and checked against an independent
+verifier in both directions, as `eddsa-rdfc-2022` is. Nothing ships against a moving draft:
+today that excludes every suite above, and an `-rdfc-` suite comes first, since `-jcs-` would
+need JCS canonicalization this crate does not do.
 
 ## Requirements the design holds to
 
