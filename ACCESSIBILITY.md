@@ -20,7 +20,7 @@ Adapted from the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSI
 | Private channel | [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-credential/security/advisories/new), for anything security-sensitive |
 | Target | WCAG 2.2 Level AA, for any page or terminal that presents this output |
 | Status | Evaluation in progress. No conformance claim. |
-| Last reviewed | 2026-11-26 |
+| Last reviewed | 2026-12-03 |
 | Next review | when the crate first emits an error sentence, a verdict, the credential page or terminal text |
 
 ## Commitment
@@ -40,6 +40,20 @@ has not been tested.
 - **Verification verdicts** (`Verdict::sentence`): one sentence that says what was checked and
   what was found, for example "The credential is not valid: its validity period has ended."
   Tested in `crates/ikigai-credential/tests/eddsa_rdfc_2022.rs` (`the_validity_window_is_checked`).
+  A valid verdict names the cryptosuite it checked, for example "The credential is valid: its
+  eddsa-rdfc-2022 proof matches the issuer's key, and it is within its validity period."
+- **Cryptosuite sentences**: a proof of a cryptosuite the verifier does not support is refused
+  naming it and the supported list, for example "The credential is not valid: its proof's
+  cryptosuite \"mldsa44-rdfc-2024\" is not one this verifier supports; it supports
+  eddsa-rdfc-2022 and test-rdfc-2026." (the list reads "a", "a and b", "a, b and c", or "none");
+  "its proof names no cryptosuite; this verifier supports eddsa-rdfc-2022."; and "its issuer's
+  key did:web:iriref.org#key-1 is not a key for eddsa-rdfc-2022: …". The cryptosuite named comes
+  from the request, so it is repeated quoted, with control characters escaped, and cut at 64
+  characters ("(cut at 64 characters)"). Tested in `crates/ikigai-credential/tests/cryptosuite.rs`
+  (`an_unknown_cryptosuite_is_refused_naming_it_and_the_supported_list`,
+  `a_proof_with_no_cryptosuite_is_refused_naming_the_supported_list`,
+  `an_unknown_cryptosuite_is_repeated_escaped_and_cut`,
+  `a_key_the_suite_cannot_read_is_refused_naming_the_suite`).
 - **Refusal sentences** (`Error`): one sentence naming what was wrong and what to do, for example
   "The credential has a node without an id; give every node an id before issuing." Tested in the
   same file (`a_node_without_an_id_is_refused`). Date-time sentences name the field and the value
@@ -55,11 +69,18 @@ has not been tested.
   key-history findings, for example "The credential is not valid: its issuer's key
   did:web:iriref.org#key-1 had expired at 2027-01-01T00:00:00Z, before its validFrom.", "its
   proof's key … belongs to …, not to its issuer …." and "its issuer's key … is not in this
-  verifier's key history, and keys are never fetched."; and configuration refusals, for example
-  "The completion template \"urn:learn:enrollment\" has no {enrollment}; add it." Tested in
+  verifier's key history, and keys are never fetched." and "its issuer's key … signs with
+  eddsa-rdfc-2022, not with its proof's cryptosuite \"test-rdfc-2026\"."; the issue Sink's
+  refusal of a signature of another algorithm than the key's cryptosuite needs, "The key … is
+  not an ES256 key; test-es256-rdfc-2026 needs one."; and configuration refusals, for example
+  "The completion template \"urn:learn:enrollment\" has no {enrollment}; add it." and "The key
+  did:web:iriref.org#key-1 names the cryptosuite \"mldsa44-rdfc-2024\", which this host does
+  not support; it supports eddsa-rdfc-2022." Tested in
   `crates/ikigai-credential/tests/resources.rs` (`issue_is_sealed_until_the_completion_rule_holds`,
   `an_enrollment_is_issued_once`, `a_key_used_after_its_expiry_or_revoked_does_not_verify`,
-  `a_bad_configuration_is_refused_with_a_sentence`). When the issuance's log entry cannot be
+  `a_bad_configuration_is_refused_with_a_sentence`,
+  `a_key_verifies_only_proofs_of_the_cryptosuite_it_is_configured_for`,
+  `a_configured_cryptosuite_the_host_lacks_or_the_signer_cannot_use_is_refused`). When the issuance's log entry cannot be
   written, the Sink says "The credential … was issued, but its urn:log:write entry failed: …."
   (not yet exercised by a test).
 - **The issuance log line** (ikigai-log's grammar, read by operators with `grep`): `<stamp>
@@ -89,7 +110,7 @@ No conformance claim. The output today is sentences only; no page exists to eval
 
 | Check | Result | Evidence |
 |---|---|---|
-| Refusal and verdict sentences pinned by tests | Pass | `tests/eddsa_rdfc_2022.rs` and `tests/resources.rs` assert the sentences listed under "In scope" |
+| Refusal and verdict sentences pinned by tests | Pass | `tests/eddsa_rdfc_2022.rs`, `tests/cryptosuite.rs` and `tests/resources.rs` assert the sentences listed under "In scope" |
 | Credential page checked in a browser and by an automated engine | Blocked | no credential page exists yet |
 | Credential page read by a screen reader | Blocked | no credential page exists yet; no screen-reader session has been run |
 
@@ -131,6 +152,9 @@ output people read.
 - 2026-11-27: the date-time sentences for `validFrom`, `validUntil` and the verifier's clock.
 - 2026-11-27: the resource sentences: the issue Sink's refusals, the verifier's verdict and key-history findings, and configuration refusals.
 - 2026-11-27: the issuance log line and the sentence for a log entry that could not be written.
+- 2026-12-03: the cryptosuite sentences: a valid verdict names its suite; an unsupported or
+  missing cryptosuite is refused naming it and the supported list; a key configured for another
+  suite, a key the suite cannot read, and a signature of another algorithm.
 
 ## References
 

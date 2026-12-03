@@ -8,7 +8,7 @@
 //! hashing and the signature check are `ssi`'s own throughout.
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
-use ikigai_credential::{issue, verify, ProofOptions, Signer, Verdict};
+use ikigai_credential::{issue, verify, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict};
 use ikigai_jsonld::PinnedContextLoader;
 use ikigai_sign::multikey::multikey_encode;
 use serde_json::{json, Value};
@@ -94,8 +94,8 @@ fn clock() -> DateTime<Utc> {
 
 struct Key(SigningKey);
 impl Signer for Key {
-    fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
-        Ok(self.0.sign(message).to_bytes())
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
     }
 }
 
@@ -122,7 +122,7 @@ async fn a_badge_issued_here_verifies_in_ssi() {
         verification_method: METHOD.into(),
         proof_purpose: "assertionMethod".into(),
     };
-    let secured = issue(&badge(), &options, &Key(signing)).unwrap();
+    let secured = issue(&badge(), &EddsaRdfc2022, &options, &Key(signing)).unwrap();
     assert_eq!(ssi_verifies(&secured, &public).await, Ok(()));
 
     // The negative control: the same verifier refuses the badge once a claim is changed.
@@ -167,14 +167,19 @@ async fn a_badge_ssi_signs_verifies_here() {
         verify(
             document.to_string().as_bytes(),
             "2026-11-27T12:00:00Z",
+            &Suites::default(),
             |method, _| {
                 assert_eq!(method, METHOD);
-                Ok(public)
+                Ok(multikey_encode(&public))
             },
         )
         .unwrap()
     };
-    assert_eq!(check(&secured), Verdict::Valid, "{secured:#}");
+    assert_eq!(
+        check(&secured),
+        Verdict::Valid(EddsaRdfc2022::NAME.into()),
+        "{secured:#}"
+    );
 
     let mut changed = secured.clone();
     changed["validFrom"] = "2026-10-01T00:00:00Z".into();

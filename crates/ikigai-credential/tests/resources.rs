@@ -2,6 +2,9 @@
 //! narrowest grant that should work, and refused under one that should not. The issuer's key is
 //! a kernel resource standing where ikigai-secret serves it; this module never reads it.
 
+#[path = "support/test_suite.rs"]
+mod test_suite;
+
 use async_trait::async_trait;
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePrivateKey};
 use ed25519_dalek::SigningKey;
@@ -12,15 +15,16 @@ use ikigai_core::{
     UriTemplate, Verb,
 };
 use ikigai_credential::resource::{
-    space, AtomStore, Config, IssuerConfig, IssuerKey, MemoryAtoms, CAP_ISSUE, CAP_LOG_WRITE,
-    CAP_READ, CAP_SIGN, ISSUANCE_CLASS, VERIFY,
+    space, space_with, AtomStore, Config, IssuerConfig, IssuerKey, MemoryAtoms, CAP_ISSUE,
+    CAP_LOG_WRITE, CAP_READ, CAP_SIGN, ISSUANCE_CLASS, VERIFY,
 };
-use ikigai_credential::{canonicalize, issue, ProofOptions, Signer};
+use ikigai_credential::{canonicalize, issue, EddsaRdfc2022, ProofOptions, Signer, Suites};
 use ikigai_sign::multikey::{did_key_encode, multibase_decode, multibase_encode, multikey_encode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use test_suite::{TestSuite, TEST_SUITE};
 
 /// 2026-11-27T12:00:00Z.
 const NOW: u64 = 1_795_780_800_000;
@@ -66,6 +70,7 @@ impl Endpoint for Completion {
 fn issuer_key(fragment: &str, seed: u8, secret: &str, expires: Option<&str>) -> IssuerKey {
     IssuerKey {
         fragment: fragment.into(),
+        cryptosuite: EddsaRdfc2022::NAME.into(),
         public_key_multibase: multikey_encode(&signing(seed).verifying_key()),
         secret: secret.into(),
         secret_scopes: Vec::new(),
@@ -136,9 +141,19 @@ fn fixtures(completions: &Completions) -> EndpointSpace {
 }
 
 fn host_with(config: Config, store: Arc<MemoryAtoms>, with_sign: bool, millis: u64) -> Host {
+    host_with_suites(config, store, with_sign, millis, Suites::default())
+}
+
+fn host_with_suites(
+    config: Config,
+    store: Arc<MemoryAtoms>,
+    with_sign: bool,
+    millis: u64,
+    suites: Suites,
+) -> Host {
     let completions: Completions = Arc::default();
     let mut spaces: Vec<Arc<dyn Space>> = vec![
-        Arc::new(space(config, store.clone() as Arc<dyn AtomStore>).unwrap()),
+        Arc::new(space_with(config, store.clone() as Arc<dyn AtomStore>, suites).unwrap()),
         Arc::new(fixtures(&completions)),
     ];
     if with_sign {
@@ -319,9 +334,9 @@ fn the_signature_comes_from_ikigai_sign_and_is_the_in_process_signature() {
     // gives the same proof value: ikigai-sign's signature IS the proof's signature.
     struct Key(SigningKey);
     impl Signer for Key {
-        fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
             use ed25519_dalek::Signer as _;
-            Ok(self.0.sign(message).to_bytes())
+            Ok(self.0.sign(message).to_bytes().to_vec())
         }
     }
     let mut unsecured = credential.clone();
@@ -331,7 +346,7 @@ fn the_signature_comes_from_ikigai_sign_and_is_the_in_process_signature() {
         verification_method: proof["verificationMethod"].as_str().unwrap().into(),
         proof_purpose: "assertionMethod".into(),
     };
-    let again = issue(&unsecured, &options, &Key(signing(7))).unwrap();
+    let again = issue(&unsecured, &EddsaRdfc2022, &options, &Key(signing(7))).unwrap();
     assert_eq!(again["proof"]["proofValue"], proof["proofValue"]);
 }
 
@@ -754,9 +769,9 @@ fn a_proof_by_a_key_that_is_not_the_issuers_does_not_verify() {
     let did = did_key_encode(&stranger.verifying_key());
     struct Key(SigningKey);
     impl Signer for Key {
-        fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
             use ed25519_dalek::Signer as _;
-            Ok(self.0.sign(message).to_bytes())
+            Ok(self.0.sign(message).to_bytes().to_vec())
         }
     }
     let mk = did.trim_start_matches("did:key:");
@@ -765,7 +780,13 @@ fn a_proof_by_a_key_that_is_not_the_issuers_does_not_verify() {
         verification_method: format!("{did}#{mk}"),
         proof_purpose: "assertionMethod".into(),
     };
-    let forged = issue(&credential, &options, &Key(stranger.clone())).unwrap();
+    let forged = issue(
+        &credential,
+        &EddsaRdfc2022,
+        &options,
+        &Key(stranger.clone()),
+    )
+    .unwrap();
     let verdict = host.verify(&forged, None);
     assert!(
         verdict.contains("belongs to did:key:")
@@ -774,7 +795,7 @@ fn a_proof_by_a_key_that_is_not_the_issuers_does_not_verify() {
     );
     // The same credential with the did:key as its issuer verifies: a did:key is its own key.
     credential["issuer"]["id"] = did.clone().into();
-    let own = issue(&credential, &options, &Key(stranger)).unwrap();
+    let own = issue(&credential, &EddsaRdfc2022, &options, &Key(stranger)).unwrap();
     let verdict = host.verify(&own, None);
     assert!(valid(&verdict), "{verdict}");
 }
@@ -828,9 +849,9 @@ fn verify_takes_the_kernel_clock_when_no_clock_is_given() {
     // Re-sign with the issuer's key so only the window is wrong.
     struct Key(SigningKey);
     impl Signer for Key {
-        fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
             use ed25519_dalek::Signer as _;
-            Ok(self.0.sign(message).to_bytes())
+            Ok(self.0.sign(message).to_bytes().to_vec())
         }
     }
     let options = ProofOptions {
@@ -839,7 +860,7 @@ fn verify_takes_the_kernel_clock_when_no_clock_is_given() {
         proof_purpose: "assertionMethod".into(),
     };
     credential["validFrom"] = "2026-11-27T10:00:00Z".into();
-    let secured = issue(&credential, &options, &Key(signing(7))).unwrap();
+    let secured = issue(&credential, &EddsaRdfc2022, &options, &Key(signing(7))).unwrap();
     let verdict = host.verify(&secured, None);
     assert!(
         verdict.contains("its validity period has ended"),
@@ -865,6 +886,112 @@ fn a_bad_configuration_is_refused_with_a_sentence() {
         err.to_string(),
         "The completion template \"urn:learn:enrollment\" has no {enrollment}; add it."
     );
+}
+
+/// The issuer's key names its cryptosuite in configuration, and the space issues and verifies
+/// with it: a second suite (test-only) takes the path a post-quantum suite will.
+#[test]
+fn an_issuer_key_issues_and_verifies_with_the_cryptosuite_configured_for_it() {
+    let mut config = one_key();
+    config.issuers[0].keys[0].cryptosuite = TEST_SUITE.into();
+    let suites = Suites::default().with(TestSuite::new());
+    let host = host_with_suites(config, Arc::default(), true, NOW, suites);
+    let credential = host.issued("e-1");
+    assert_eq!(credential["proof"]["cryptosuite"], TEST_SUITE);
+    assert_eq!(
+        host.verify(&credential, Some("2026-11-28T00:00:00Z")),
+        "The credential is valid: its test-rdfc-2026 proof matches the issuer's key, and it is \
+         within its validity period. Its status was not checked: status lists are not built yet."
+    );
+
+    // A host that does not support the suite refuses it, naming it and what it supports.
+    let eddsa_only = host_with(one_key(), Arc::default(), true, NOW);
+    assert_eq!(
+        eddsa_only.verify(&credential, Some("2026-11-28T00:00:00Z")),
+        "The credential is not valid: its proof's cryptosuite \"test-rdfc-2026\" is not one this \
+         verifier supports; it supports eddsa-rdfc-2022. Its status was not checked: status \
+         lists are not built yet."
+    );
+}
+
+#[test]
+fn a_key_verifies_only_proofs_of_the_cryptosuite_it_is_configured_for() {
+    // Both suites read Ed25519 keys, but key-1 is configured for eddsa-rdfc-2022 only: a proof
+    // made with it under the test suite is refused by the key history, not by the arithmetic.
+    let suites = Suites::default().with(TestSuite::new());
+    let host = host_with_suites(one_key(), Arc::default(), true, NOW, suites);
+    let mut unsecured = host.issued("e-1");
+    unsecured.as_object_mut().unwrap().remove("proof");
+    struct Key(SigningKey);
+    impl Signer for Key {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+            use ed25519_dalek::Signer as _;
+            Ok(self.0.sign(message).to_bytes().to_vec())
+        }
+    }
+    let options = ProofOptions {
+        created: "2026-11-27T12:00:00Z".into(),
+        verification_method: "did:web:iriref.org#key-1".into(),
+        proof_purpose: "assertionMethod".into(),
+    };
+    let other = issue(&unsecured, &TestSuite::new(), &options, &Key(signing(7))).unwrap();
+    assert_eq!(
+        host.verify(&other, Some("2026-11-28T00:00:00Z")),
+        "The credential is not valid: its issuer's key did:web:iriref.org#key-1 signs with \
+         eddsa-rdfc-2022, not with its proof's cryptosuite \"test-rdfc-2026\". Its status was \
+         not checked: status lists are not built yet."
+    );
+}
+
+#[test]
+fn a_configured_cryptosuite_the_host_lacks_or_the_signer_cannot_use_is_refused() {
+    let mut config = one_key();
+    config.issuers[0].keys[0].cryptosuite = "mldsa44-rdfc-2024".into();
+    let err = space(config, Arc::new(MemoryAtoms::default()))
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.to_string(),
+        "The key did:web:iriref.org#key-1 names the cryptosuite \"mldsa44-rdfc-2024\", which \
+         this host does not support; it supports eddsa-rdfc-2022."
+    );
+
+    let mut config = one_key();
+    config.issuers[0].keys[0].public_key_multibase = "zNotAMultikey".into();
+    let err = space(config, Arc::new(MemoryAtoms::default()))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.starts_with(
+            "The key did:web:iriref.org#key-1 is not a key for eddsa-rdfc-2022: it is not an \
+             Ed25519 Multikey"
+        ),
+        "{err}"
+    );
+
+    // The key type comes from the suite: one that asks for ES256 refuses ikigai-sign's Ed25519
+    // signature rather than assume it.
+    const ES256_SUITE: &str = "test-es256-rdfc-2026";
+    let mut config = one_key();
+    config.issuers[0].keys[0].cryptosuite = ES256_SUITE.into();
+    let suites = Suites::default().with(TestSuite {
+        name: ES256_SUITE,
+        algorithm: "ES256",
+    });
+    let host = host_with_suites(config, Arc::default(), true, NOW, suites);
+    host.complete("e-1", true);
+    let err = host
+        .issue("e-1", &holder_did(), &issuer_grant())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains(
+            "The key urn:secret:credential:issuer:iriref:key-1 is not an ES256 key; \
+             test-es256-rdfc-2026 needs one."
+        ),
+        "{err}"
+    );
+    assert!(host.store.issued_for("e-1").is_none());
 }
 
 /// Every `https://ikigai-rs.dev/ns/credential#` term the module emits, in its log line or in a
