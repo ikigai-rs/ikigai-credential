@@ -34,6 +34,11 @@ pub trait Cryptosuite: Send + Sync {
     /// document, combined as the suite says.
     fn hash(&self, canonical_proof_config: &str, canonical_document: &str) -> Vec<u8>;
 
+    /// Required raw signature length, if the suite has a fixed length.
+    fn signature_length(&self) -> Option<usize> {
+        None
+    }
+
     /// Check `signature` (raw, as decoded from `proofValue`) over `message` with `public_key`
     /// (as [`public_key`](Self::public_key) decoded it).
     fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String>;
@@ -73,6 +78,10 @@ impl Cryptosuite for EddsaRdfc2022 {
 
     fn hash(&self, canonical_proof_config: &str, canonical_document: &str) -> Vec<u8> {
         crate::hash_data(canonical_proof_config, canonical_document).to_vec()
+    }
+
+    fn signature_length(&self) -> Option<usize> {
+        Some(64)
     }
 
     fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String> {

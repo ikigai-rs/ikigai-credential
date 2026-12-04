@@ -825,7 +825,13 @@ fn sig_field(graph: &[u8], predicate: &str) -> CoreResult<String> {
         }
     }
     found.ok_or_else(|| {
-        CoreError::Endpoint(format!("The signature from {SIGN} has no {predicate}."))
+        if predicate == ikigai_sign::SIG_VALUE {
+            CoreError::Endpoint(format!(
+                "The signing service {SIGN} returned no sig:value; fix the signing service."
+            ))
+        } else {
+            CoreError::Endpoint(format!("The signature from {SIGN} has no {predicate}."))
+        }
     })
 }
 
@@ -856,9 +862,14 @@ async fn sign_through_kernel(
     }
     let signature = b64
         .decode(sig_field(&graph, ikigai_sign::SIG_VALUE)?)
-        .unwrap_or_default();
-    // The published key must be the one that signed: a signature that does not verify with it
-    // came from another key (or is not a signature at all).
+        .map_err(|_| CoreError::Endpoint(format!("The signing service {SIGN} returned a sig:value that is not valid base64; fix the signing service.")))?;
+    if suite
+        .signature_length()
+        .is_some_and(|length| signature.len() != length)
+    {
+        return Err(CoreError::Endpoint(format!("The signing service {SIGN} returned a sig:value of the wrong length for {}; fix the signing service.", suite.name())));
+    }
+    // The published key must be the one that signed.
     suite.verify(public, message, &signature).map_err(|_| {
         CoreError::Endpoint(format!(
             "The key {} does not match the issuer's published key {}; fix the key history.",

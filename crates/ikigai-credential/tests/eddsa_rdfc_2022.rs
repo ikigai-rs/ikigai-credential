@@ -3,7 +3,7 @@
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use ikigai_credential::{
-    canonicalize, hash_data, issue, verify, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict,
+    canonicalize, issue, verify, Cryptosuite, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict,
 };
 use ikigai_sign::multikey::{multibase_decode, multibase_encode, multikey_decode, multikey_encode};
 use serde_json::{json, Value};
@@ -52,7 +52,7 @@ fn w3c_vector_proof_configuration_canonicalizes_to_the_published_nquads() {
 
 #[test]
 fn w3c_vector_hash_and_signature_match_the_published_values() {
-    let combined = hash_data(
+    let combined = EddsaRdfc2022.hash(
         &vector("proofCanonDataInt.txt"),
         &vector("canonDocDataInt.txt"),
     );

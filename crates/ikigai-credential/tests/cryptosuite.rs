@@ -123,8 +123,8 @@ fn verification_dispatches_on_the_proofs_cryptosuite() {
 
 #[test]
 fn a_proof_relabeled_with_another_supported_suite_does_not_verify() {
-    // Same key, same document: only the suite named differs, so the verdict can only come
-    // from checking with the suite the proof names.
+    // Relabeling changes the signed proof configuration, so the signature must fail.
+    // The preceding test proves dispatch by successfully verifying proofs of both suites.
     let suites = both();
     for (from, to) in [
         (issued(&EddsaRdfc2022), TEST_SUITE),

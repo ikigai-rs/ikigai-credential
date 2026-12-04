@@ -83,6 +83,13 @@ has not been tested.
   `a_configured_cryptosuite_the_host_lacks_or_the_signer_cannot_use_is_refused`). When the issuance's log entry cannot be
   written, the Sink says "The credential … was issued, but its urn:log:write entry failed: …."
   (not yet exercised by a test).
+- **Signer-fault refusals**: the issue Sink says "The signing service urn:sign:sign returned
+  no sig:value; fix the signing service.", "The signing service urn:sign:sign returned a
+  sig:value that is not valid base64; fix the signing service.", or "The signing service
+  urn:sign:sign returned a sig:value of the wrong length for eddsa-rdfc-2022; fix the signing
+  service." A signature that fails verification instead directs the operator to the key history.
+  Tested in `crates/ikigai-credential/tests/resources.rs`
+  (`malformed_signer_values_and_key_mismatch_have_distinct_refusals`).
 - **The issuance log line** (ikigai-log's grammar, read by operators with `grep`): `<stamp>
   <https://ikigai-rs.dev/ns/credential#Issuance> <credential IRI> principal=… enrollment=…
   issuer=…`. Tested in `crates/ikigai-credential/tests/resources.rs`
