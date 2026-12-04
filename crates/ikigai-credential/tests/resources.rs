@@ -151,11 +151,27 @@ fn host_with_suites(
     millis: u64,
     suites: Suites,
 ) -> Host {
+    host_with_signer(config, store, with_sign, millis, suites, None)
+}
+
+fn host_with_signer(
+    config: Config,
+    store: Arc<MemoryAtoms>,
+    with_sign: bool,
+    millis: u64,
+    suites: Suites,
+    signer: Option<Vec<u8>>,
+) -> Host {
     let completions: Completions = Arc::default();
     let mut spaces: Vec<Arc<dyn Space>> = vec![
         Arc::new(space_with(config, store.clone() as Arc<dyn AtomStore>, suites).unwrap()),
         Arc::new(fixtures(&completions)),
     ];
+    if let Some(graph) = signer {
+        spaces.push(Arc::new(
+            EndpointSpace::new().bind(Exact::new("urn:sign:sign"), Fixed("text/turtle", graph)),
+        ));
+    }
     if with_sign {
         spaces.push(Arc::new(ikigai_sign::space()));
     }
@@ -1070,4 +1086,52 @@ fn every_credential_term_the_module_emits_is_declared() {
             }
         }
     }
+}
+
+#[test]
+fn malformed_signer_values_and_key_mismatch_have_distinct_refusals() {
+    let cases = [
+        (None, "The signing service urn:sign:sign returned no sig:value; fix the signing service."),
+        (Some("%%%"), "The signing service urn:sign:sign returned a sig:value that is not valid base64; fix the signing service."),
+        (Some("AQ=="), "The signing service urn:sign:sign returned a sig:value of the wrong length for eddsa-rdfc-2022; fix the signing service."),
+    ];
+    for (value, expected) in cases {
+        let value = value
+            .map(|v| format!("<urn:test> <{}> \"{v}\" .", ikigai_sign::SIG_VALUE))
+            .unwrap_or_default();
+        let graph = format!(
+            "<urn:test> <{}> \"Ed25519\" . {value}",
+            ikigai_sign::SIG_ALGORITHM
+        );
+        let host = host_with_signer(
+            one_key(),
+            Arc::default(),
+            false,
+            NOW,
+            Suites::default(),
+            Some(graph.into_bytes()),
+        );
+        host.complete("e-1", true);
+        let error = host
+            .issue("e-1", &holder_did(), &issuer_grant())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    let host = host_with(
+        config(vec![issuer_key("key-1", 9, KEY_1, None)]),
+        Arc::default(),
+        true,
+        NOW,
+    );
+    host.complete("e-1", true);
+    let error = host
+        .issue("e-1", &holder_did(), &issuer_grant())
+        .unwrap_err()
+        .to_string();
+    let expected = format!(
+        "The key {KEY_1} does not match the issuer's published key {}; fix the key history.",
+        multikey_encode(&signing(9).verifying_key())
+    );
+    assert!(error.contains(&expected), "{error}");
 }

@@ -67,15 +67,18 @@ proof's `cryptosuite` through the host's `Suites` and refuses any other with a s
 and the supported list; each issuer key names its suite in configuration. `eddsa-rdfc-2022` is
 the only suite implemented. A test-only second suite (`tests/support/test_suite.rs`, SHA-512
 hashing, never accepted outside the tests) exercises the dispatch in `tests/cryptosuite.rs` and
-`tests/resources.rs`, so the path a third suite takes is already tested.
+`tests/resources.rs`, so the path a third suite takes is already tested. RDFC-1.0's internal
+hash is fixed at SHA-256, which fits every suite in the quantum-resistant draft and
+`ecdsa-rdfc-2019` with P-256. Supporting P-384 would require extending the trait to select
+RDFC-1.0's internal hash.
 
 **What the W3C has drafted** (checked 2026-12-03): the Verifiable Credentials Working Group's
 [Quantum-Resistant Cryptosuites v1.0](https://www.w3.org/TR/vc-di-quantum-resistant-1.0/) is a
 **First Public Working Draft of 16 June 2026** on the Recommendation track, which says of itself
 "This specification is experimental, do not use it in any production setting." It defines
-`mldsa44-rdfc-2024` and `mldsa44-jcs-2024` (ML-DSA-44, FIPS 204), `slhdsa128-rdfc-2024` and
-`slhdsa128-jcs-2024` (SLH-DSA-SHA2-128s, FIPS 205), `falcon512-rdfc-2024` and
-`falcon512-jcs-2024` (FALCON-512, ahead of NIST's FIPS 206) and `sqisign1-rdfc-2024` and
+`mldsa44-rdfc-2024`, `mldsa44-jcs-2024` and `mldsa44-sd-2024` (ML-DSA-44, FIPS 204), `slhdsa128-rdfc-2024`,
+`slhdsa128-jcs-2024` and `slhdsa128-sd-2024` (SLH-DSA-SHA2-128s, FIPS 205), `falcon512-rdfc-2024`,
+`falcon512-jcs-2024` and `falcon512-sd-2024` (FALCON-512, ahead of NIST's FIPS 206) and `sqisign1-rdfc-2024` and
 `sqisign1-jcs-2024` (SQIsign, a NIST submission), with test vectors in an appendix; the FALCON
 and SQIsign Multikey codes are not yet registered, and the
 [editor's draft](https://w3c.github.io/vc-di-quantum-resistant/) has since changed SQIsign's key
