@@ -18,7 +18,10 @@ use ikigai_credential::resource::{
     space, space_with, AtomStore, Config, IssuerConfig, IssuerKey, MemoryAtoms, CAP_ISSUE,
     CAP_LOG_WRITE, CAP_READ, CAP_SIGN, ISSUANCE_CLASS, VERIFY,
 };
-use ikigai_credential::{canonicalize, issue, EddsaRdfc2022, ProofOptions, Signer, Suites};
+use ikigai_credential::{
+    canonicalize, check_account, issue, EddsaRdfc2022, ProofOptions, Signer, Suites,
+    ACCOUNT_WARNING,
+};
 use ikigai_sign::multikey::{did_key_encode, multibase_decode, multibase_encode, multikey_encode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -262,6 +265,37 @@ impl Host {
         String::from_utf8(r.bytes).unwrap()
     }
 
+    /// Verify with the verifier's clock fixed and, if given, the account to check the subject
+    /// against.
+    fn verify_for(&self, credential: &Value, account: Option<&str>) -> CoreResult<String> {
+        let mut request = Request::new(Verb::Source, Iri::parse(VERIFY).unwrap())
+            .with_arg("in", ArgRef::Inline(credential.to_string().into_bytes()))
+            .with_arg("now", ArgRef::Inline(b"2026-11-28T00:00:00Z".to_vec()));
+        if let Some(account) = account {
+            request = request.with_arg("account", ArgRef::Inline(account.as_bytes().to_vec()));
+        }
+        self.run(request, &none())
+            .map(|r| String::from_utf8(r.bytes).unwrap())
+    }
+
+    /// Issue for `n` with the learner's chosen account, and read the credential back.
+    fn issued_to_account(&self, n: &str, account: &str) -> Value {
+        self.complete(n, true);
+        let atom = self
+            .issue(
+                n,
+                &[
+                    ("name", "Ada Lovelace"),
+                    ("account", account),
+                    ("chosen", "true"),
+                ],
+                &issuer_grant(),
+            )
+            .expect("issued");
+        self.read(atom.trim(), &Capability::scoped([CAP_READ]))
+            .unwrap()
+    }
+
     /// Issue for `n` with the holder's did:key, and read the credential back.
     fn issued(&self, n: &str) -> Value {
         self.complete(n, true);
@@ -327,7 +361,10 @@ fn issue_answers_an_atom_that_reads_back_and_verifies() {
     assert_eq!(credential["proof"]["cryptosuite"], "eddsa-rdfc-2022");
     let verdict = host.verify(&credential, Some("2026-11-28T00:00:00Z"));
     assert!(valid(&verdict), "{verdict}");
-    assert!(verdict.contains("status was not checked"), "{verdict}");
+    assert!(
+        verdict.ends_with("Withdrawal: not checked; status lists are not built yet."),
+        "{verdict}"
+    );
 }
 
 #[test]
@@ -766,8 +803,10 @@ fn a_key_used_after_its_expiry_or_revoked_does_not_verify() {
     assert_eq!(
         verdict,
         "The credential is not valid: its issuer's key did:web:iriref.org#key-1 had expired at \
-         2027-01-01T00:00:00Z, before its validFrom. Its status was not checked: status lists \
-         are not built yet."
+         2027-01-01T00:00:00Z, before its validFrom.\n\
+         The issuer's signature and the dates: checking stopped at the reason above.\n\
+         The subject: not checked; no account was given.\n\
+         Withdrawal: not checked; status lists are not built yet."
     );
     let mut revoked = one_key();
     revoked.issuers[0].keys[0].revoked = true;
@@ -917,7 +956,11 @@ fn an_issuer_key_issues_and_verifies_with_the_cryptosuite_configured_for_it() {
     assert_eq!(
         host.verify(&credential, Some("2026-11-28T00:00:00Z")),
         "The credential is valid: its test-rdfc-2026 proof matches the issuer's key, and it is \
-         within its validity period. Its status was not checked: status lists are not built yet."
+         within its validity period.\n\
+         The issuer's signature: checked; its test-rdfc-2026 proof matches the issuer's key.\n\
+         The dates: checked; it is within its validity period.\n\
+         The subject: not checked; no account was given.\n\
+         Withdrawal: not checked; status lists are not built yet."
     );
 
     // A host that does not support the suite refuses it, naming it and what it supports.
@@ -925,8 +968,10 @@ fn an_issuer_key_issues_and_verifies_with_the_cryptosuite_configured_for_it() {
     assert_eq!(
         eddsa_only.verify(&credential, Some("2026-11-28T00:00:00Z")),
         "The credential is not valid: its proof's cryptosuite \"test-rdfc-2026\" is not one this \
-         verifier supports; it supports eddsa-rdfc-2022. Its status was not checked: status \
-         lists are not built yet."
+         verifier supports; it supports eddsa-rdfc-2022.\n\
+         The issuer's signature and the dates: checking stopped at the reason above.\n\
+         The subject: not checked; no account was given.\n\
+         Withdrawal: not checked; status lists are not built yet."
     );
 }
 
@@ -954,8 +999,10 @@ fn a_key_verifies_only_proofs_of_the_cryptosuite_it_is_configured_for() {
     assert_eq!(
         host.verify(&other, Some("2026-11-28T00:00:00Z")),
         "The credential is not valid: its issuer's key did:web:iriref.org#key-1 signs with \
-         eddsa-rdfc-2022, not with its proof's cryptosuite \"test-rdfc-2026\". Its status was \
-         not checked: status lists are not built yet."
+         eddsa-rdfc-2022, not with its proof's cryptosuite \"test-rdfc-2026\".\n\
+         The issuer's signature and the dates: checking stopped at the reason above.\n\
+         The subject: not checked; no account was given.\n\
+         Withdrawal: not checked; status lists are not built yet."
     );
 }
 
@@ -1134,4 +1181,220 @@ fn malformed_signer_values_and_key_mismatch_have_distinct_refusals() {
         multikey_encode(&signing(9).verifying_key())
     );
     assert!(error.contains(&expected), "{error}");
+}
+
+// ---- a learner's public AT Protocol account as the subject (ledger #5451) ---------------------
+
+const PLC: &str = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+const WEB: &str = "did:web:learner.example.org";
+
+fn account_valid(account: &str) -> String {
+    format!(
+        "The credential is valid: its eddsa-rdfc-2022 proof matches the issuer's key, and it is \
+         within its validity period.\n\
+         The issuer's signature: checked; its eddsa-rdfc-2022 proof matches the issuer's key.\n\
+         The dates: checked; it is within its validity period.\n\
+         The subject: checked; it is the account {account}.\n\
+         Withdrawal: not checked; status lists are not built yet."
+    )
+}
+
+#[test]
+fn a_did_plc_account_the_learner_chose_is_the_subject_and_verifies() {
+    let host = host();
+    let credential = host.issued_to_account("e-1", PLC);
+    assert_eq!(credential["credentialSubject"]["id"], PLC);
+    assert_eq!(
+        credential["credentialSubject"]["identifier"][0]["identityHash"],
+        "Ada Lovelace"
+    );
+    assert_eq!(
+        credential["credentialSubject"]["identifier"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut unsecured = credential.clone();
+    unsecured.as_object_mut().unwrap().remove("proof");
+    assert!(!canonicalize(&unsecured).unwrap().contains("_:"));
+    assert_eq!(
+        host.verify_for(&credential, Some(PLC)).unwrap(),
+        account_valid(PLC)
+    );
+    // With no account given, the subject is said to be unchecked.
+    assert!(host
+        .verify_for(&credential, None)
+        .unwrap()
+        .contains("\nThe subject: not checked; no account was given.\n"));
+    // The log line never carries the account.
+    let log = host.log.lock().unwrap().clone();
+    assert_eq!(
+        log.iter()
+            .filter(|line| line.contains(ISSUANCE_CLASS))
+            .count(),
+        1,
+        "{log:#?}"
+    );
+    assert!(log.iter().all(|line| !line.contains(PLC)), "{log:?}");
+}
+
+#[test]
+fn a_did_web_account_the_learner_chose_is_the_subject_and_verifies() {
+    let host = host();
+    let credential = host.issued_to_account("e-1", WEB);
+    assert_eq!(credential["credentialSubject"]["id"], WEB);
+    assert_eq!(
+        host.verify_for(&credential, Some(WEB)).unwrap(),
+        account_valid(WEB)
+    );
+}
+
+#[test]
+fn a_copy_whose_subject_is_another_account_is_not_valid_for_this_account() {
+    let host = host();
+    let credential = host.issued_to_account("e-1", PLC);
+    let other = "did:plc:abcdefghijklmnopqrstuvwx";
+    assert_eq!(
+        host.verify_for(&credential, Some(other)).unwrap(),
+        format!(
+            "The credential is not valid: its subject is another account than {other}.\n\
+             The issuer's signature: checked; it matches the issuer's key.\n\
+             The dates: checked; it is within its validity period.\n\
+             The subject: checked; it is \"{PLC}\", not the account {other}.\n\
+             Withdrawal: not checked; status lists are not built yet."
+        )
+    );
+    // A did:key subject is not any account.
+    let keyed = host.issued("e-2");
+    let verdict = host.verify_for(&keyed, Some(PLC)).unwrap();
+    assert!(
+        verdict.starts_with(&format!(
+            "The credential is not valid: its subject is another account than {PLC}."
+        )),
+        "{verdict}"
+    );
+    // A changed subject breaks the signature, so the subject is not checked.
+    let mut changed = credential.clone();
+    changed["credentialSubject"]["id"] = other.into();
+    let verdict = host.verify_for(&changed, Some(other)).unwrap();
+    assert!(
+        verdict.starts_with("The credential is not valid: its proof does not match"),
+        "{verdict}"
+    );
+    assert!(
+        verdict.contains("\nThe issuer's signature and the dates: checking stopped at the reason above.\nThe subject: not checked, because the credential is not valid.\n"),
+        "{verdict}"
+    );
+}
+
+#[test]
+fn an_account_is_named_only_when_the_learner_chose_it_after_the_warning() {
+    let host = host();
+    host.complete("e-1", true);
+    for chosen in [None, Some("false"), Some("yes")] {
+        let mut args = vec![("name", "Ada"), ("account", PLC)];
+        if let Some(chosen) = chosen {
+            args.push(("chosen", chosen));
+        }
+        match host.issue("e-1", &args, &issuer_grant()).unwrap_err() {
+            CoreError::InvalidArgument { name, detail } => {
+                assert_eq!(name, "chosen");
+                assert_eq!(
+                    detail,
+                    format!(
+                        "The account is named only when the learner chose it, after this \
+                         warning: {ACCOUNT_WARNING} Give chosen=true once they have."
+                    )
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        ACCOUNT_WARNING,
+        "Anyone can connect this credential to the account, and a copy may remain after you \
+         delete it."
+    );
+    // chosen without an account, and an account beside a did:key, are refused.
+    let did = holder();
+    for args in [
+        vec![("name", "Ada"), ("did", did.as_str()), ("chosen", "true")],
+        vec![
+            ("name", "Ada"),
+            ("did", did.as_str()),
+            ("account", PLC),
+            ("chosen", "true"),
+        ],
+    ] {
+        assert!(matches!(
+            host.issue("e-1", &args, &issuer_grant()).unwrap_err(),
+            CoreError::InvalidArgument { .. }
+        ));
+    }
+    assert!(host.store.issued_for("e-1").is_none());
+}
+
+#[test]
+fn account_forms_are_checked_with_no_network() {
+    let forms: Value =
+        serde_json::from_str(include_str!("vector/atproto-account/forms.json")).unwrap();
+    for did in forms["accepted"].as_array().unwrap() {
+        let did = did.as_str().unwrap();
+        assert_eq!(check_account(did), Ok(()), "{did}");
+    }
+    for did in forms["refused"].as_array().unwrap() {
+        let did = did.as_str().unwrap();
+        assert!(check_account(did).is_err(), "{did}");
+    }
+    let long = format!("did:web:{}.org", "a.".repeat(130));
+    assert_eq!(
+        check_account(&long).unwrap_err(),
+        "The account is longer than 261 characters; an account is a did:plc such as \
+         did:plc:ewvi7nxzyoun6zhxrhs64oiz, or a did:web such as did:web:example.org."
+    );
+    assert_eq!(
+        check_account("did:plc:ewvi7nxzyoun6zhxrhs64oi").unwrap_err(),
+        "The account \"did:plc:ewvi7nxzyoun6zhxrhs64oi\" is not a did:plc: after did:plc: come \
+         24 characters of a to z and 2 to 7; an account is a did:plc such as \
+         did:plc:ewvi7nxzyoun6zhxrhs64oiz, or a did:web such as did:web:example.org."
+    );
+    assert_eq!(
+        check_account("did:web:example.org:user:alice").unwrap_err(),
+        "The account \"did:web:example.org:user:alice\" is not a did:web the AT Protocol \
+         accepts: after did:web: comes a lowercase hostname, with no port and no path; an \
+         account is a did:plc such as did:plc:ewvi7nxzyoun6zhxrhs64oiz, or a did:web such as \
+         did:web:example.org."
+    );
+    assert_eq!(
+        check_account("did:key:z6Mk").unwrap_err(),
+        "The account \"did:key:z6Mk\" is neither a did:plc nor a did:web; an account is a \
+         did:plc such as did:plc:ewvi7nxzyoun6zhxrhs64oiz, or a did:web such as \
+         did:web:example.org."
+    );
+
+    // A malformed account is refused at issue and at verify, and nothing is issued.
+    let host = host();
+    host.complete("e-1", true);
+    let malformed = "did:plc:EWVI7NXZYOUN6ZHXRHS64OIZ";
+    match host
+        .issue(
+            "e-1",
+            &[("name", "Ada"), ("account", malformed), ("chosen", "true")],
+            &issuer_grant(),
+        )
+        .unwrap_err()
+    {
+        CoreError::InvalidArgument { name, detail } => {
+            assert_eq!(name, "account");
+            assert_eq!(detail, check_account(malformed).unwrap_err());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(host.store.issued_for("e-1").is_none());
+    let credential = host.issued_to_account("e-2", PLC);
+    assert!(matches!(
+        host.verify_for(&credential, Some(malformed)).unwrap_err(),
+        CoreError::InvalidArgument { name, .. } if name == "account"
+    ));
 }

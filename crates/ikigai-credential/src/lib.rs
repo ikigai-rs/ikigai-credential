@@ -11,10 +11,12 @@
 //! on it, in [`resource`]. Every name lives under [`NAMESPACE`].
 #![forbid(unsafe_code)]
 
+mod account;
 mod canon;
 pub mod resource;
 mod suite;
 
+pub use account::{check_account, ACCOUNT_WARNING, LONGEST_ACCOUNT};
 pub use suite::{Cryptosuite, EddsaRdfc2022, Suites};
 
 use ikigai_sign::multikey::{multibase_decode, multibase_encode};

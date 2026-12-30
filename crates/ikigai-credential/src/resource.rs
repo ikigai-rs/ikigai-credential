@@ -91,6 +91,9 @@ const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 const XSD_DATE_TIME_STAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
 const XSD_ANY_URI: &str = "http://www.w3.org/2001/XMLSchema#anyURI";
 const LONGEST_NAME: usize = 200;
+
+/// The issue Sink's `account` summary: what it is, and the warning shown before the choice.
+const ACCOUNT_SUMMARY: &str = "the learner's public AT Protocol account, a did:plc or did:web, named only when they chose it. Anyone can connect this credential to the account, and a copy may remain after you delete it.";
 const LONGEST_EMAIL: usize = 254;
 
 /// What the host configures: its issuers, and where the descriptions this module composes from
@@ -737,9 +740,11 @@ impl Issue {
             })
     }
 
-    /// The holder's subject: their chosen display name, and either their `did:key` or a
-    /// salted, hashed email. Never an identifier this module mints that recurs across
-    /// credentials: the salt and the fragment ids are per credential.
+    /// The holder's subject: their chosen display name, and either their `did:key`, a salted,
+    /// hashed email, or (only when they chose it, `chosen` = `true`) their public AT Protocol
+    /// account, a `did:plc` or `did:web`. Never an identifier this module mints that recurs
+    /// across credentials: the salt and the fragment ids are per credential. The account is the
+    /// one identifier that joins credentials, and it is the learner's to choose.
     fn subject(
         &self,
         inv: &Invocation<'_>,
@@ -750,6 +755,14 @@ impl Issue {
             .ok_or_else(|| CoreError::MissingArgument("name".into()))?;
         let did = holder_text(inv, "did", LONGEST_EMAIL)?;
         let email = holder_text(inv, "email", LONGEST_EMAIL)?;
+        let account = holder_text(inv, "account", crate::LONGEST_ACCOUNT)?;
+        let chosen = inv.optional_str("chosen")?;
+        if chosen.is_some() && account.is_none() {
+            return Err(CoreError::InvalidArgument {
+                name: "chosen".into(),
+                detail: "The chosen argument goes with an account; give the account the learner chose, or leave chosen out.".into(),
+            });
+        }
         let mut identifier = vec![json!({
             "id": format!("{public_id}#name"),
             "type": "IdentityObject",
@@ -757,15 +770,15 @@ impl Issue {
             "hashed": false,
             "identityHash": name,
         })];
-        let id = match (did, email) {
-            (Some(did), None) => {
+        let id = match (did, email, account) {
+            (Some(did), None, None) => {
                 let method = did_key_resolve(did).map_err(|e| CoreError::InvalidArgument {
                     name: "did".into(),
                     detail: format!("The did must be an Ed25519 did:key the holder controls: {e}"),
                 })?;
                 method.controller
             }
-            (None, Some(email)) => {
+            (None, Some(email), None) => {
                 if !email.contains('@') {
                     return Err(CoreError::InvalidArgument {
                         name: "email".into(),
@@ -787,13 +800,29 @@ impl Issue {
                 }));
                 format!("{public_id}#subject")
             }
-            (Some(_), Some(_)) => {
+            (None, None, Some(account)) => {
+                crate::check_account(account).map_err(|detail| CoreError::InvalidArgument {
+                    name: "account".into(),
+                    detail,
+                })?;
+                if chosen != Some("true") {
+                    return Err(CoreError::InvalidArgument {
+                        name: "chosen".into(),
+                        detail: format!(
+                            "The account is named only when the learner chose it, after this warning: {} Give chosen=true once they have.",
+                            crate::ACCOUNT_WARNING
+                        ),
+                    });
+                }
+                account.to_owned()
+            }
+            (None, None, None) => return Err(CoreError::MissingArgument("did".into())),
+            _ => {
                 return Err(CoreError::InvalidArgument {
                     name: "email".into(),
-                    detail: "Give either did or email, not both.".into(),
+                    detail: "Give one of did, email or account, not more.".into(),
                 })
             }
-            (None, None) => return Err(CoreError::MissingArgument("did".into())),
         };
         Ok(json!({
             "id": id,
@@ -1043,9 +1072,10 @@ impl Endpoint for Issue {
                 "Issue the Open Badges 3.0 credential for an enrollment, signed through \
                  urn:sign:sign with the cryptosuite the issuer's key is configured for. \
                  Sealed: Conflict unless the enrollment's completion rule holds, and Conflict \
-                 once it has its credential. The holder gives their display name and either a \
-                 did:key they control or an email, which is salted and hashed; evidence is \
-                 only what they choose to make public. Answers the new credential atom's name.",
+                 once it has its credential. The holder gives their display name and one of a \
+                 did:key they control, an email, which is salted and hashed, or, only when \
+                 they chose it, their public AT Protocol account (a did:plc or did:web); \
+                 evidence is only what they choose to make public. Answers the new credential atom's name.",
             )
             .verb(Verb::Sink)
             .requires(CAP_ISSUE)
@@ -1075,12 +1105,24 @@ impl Endpoint for Issue {
                     .optional(),
             )
             .input(
+                ArgSpec::new("account")
+                    .summary(ACCOUNT_SUMMARY)
+                    .class(XSD_ANY_URI)
+                    .optional(),
+            )
+            .input(
+                ArgSpec::new("chosen")
+                    .summary("true: the learner chose their account as the subject, after the warning")
+                    .class(XSD_STRING)
+                    .optional(),
+            )
+            .input(
                 ArgSpec::new("evidence")
                     .summary("an https IRI of evidence the holder chose to make public")
                     .class(XSD_ANY_URI)
                     .optional(),
             )
-            .group(InputGroup::exactly_one(["did", "email"]))
+            .group(InputGroup::exactly_one(["did", "email", "account"]))
             .output(MEDIA_URI_LIST)
             .fails(FailureClass::Unknown);
         let mut extra: Vec<&str> = Vec::new();
@@ -1170,6 +1212,67 @@ impl Checked {
     }
 }
 
+/// The verifier's answer: the verdict, then one line for each check, saying what it checked and
+/// what it found: the issuer's signature, the dates, the subject (when the caller names an
+/// account) and withdrawal, which is not checked until the status lists exist (ledger #4146).
+/// A credential whose subject is another account is not valid for the account named.
+fn checked_lines(verdict: Verdict, document: &Value, account: Option<&str>) -> String {
+    let mut lines = Vec::new();
+    let mut subject_line = None;
+    let verdict = match (&verdict, account) {
+        (Verdict::Valid(_), Some(account)) => {
+            let subject = document
+                .get("credentialSubject")
+                .and_then(|s| s.get("id"))
+                .and_then(Value::as_str);
+            match subject {
+                Some(subject) if subject == account => {
+                    subject_line = Some(format!(
+                        "The subject: checked; it is the account {account}."
+                    ));
+                    verdict
+                }
+                Some(subject) => {
+                    subject_line = Some(format!(
+                        "The subject: checked; it is {}, not the account {account}.",
+                        quoted(subject)
+                    ));
+                    Verdict::Invalid(format!("its subject is another account than {account}."))
+                }
+                None => {
+                    subject_line = Some(format!(
+                        "The subject: checked; it names no account, so it is not the account {account}."
+                    ));
+                    Verdict::Invalid(format!("its subject is not the account {account}."))
+                }
+            }
+        }
+        _ => verdict,
+    };
+    lines.push(verdict.sentence());
+    match &verdict {
+        Verdict::Valid(suite) => {
+            lines.push(format!(
+                "The issuer's signature: checked; its {suite} proof matches the issuer's key."
+            ));
+            lines.push("The dates: checked; it is within its validity period.".into());
+        }
+        Verdict::Invalid(_) if subject_line.is_some() => {
+            lines.push("The issuer's signature: checked; it matches the issuer's key.".into());
+            lines.push("The dates: checked; it is within its validity period.".into());
+        }
+        Verdict::Invalid(_) => lines.push(
+            "The issuer's signature and the dates: checking stopped at the reason above.".into(),
+        ),
+    }
+    lines.push(subject_line.unwrap_or_else(|| match account {
+        Some(_) => "The subject: not checked, because the credential is not valid.".into(),
+        None => "The subject: not checked; no account was given.".into(),
+    }));
+    lines.push("Withdrawal: not checked; status lists are not built yet.".into());
+    lines.join("\n")
+}
+
 /// The issuer's id: `issuer` is an IRI or an object with an `id`.
 fn issuer_id(document: &Value) -> Option<&str> {
     match document.get("issuer")? {
@@ -1206,6 +1309,13 @@ impl Endpoint for VerifyResource {
             },
             detail: e.to_string(),
         };
+        let account = inv.optional_str("account")?.map(str::trim);
+        if let Some(account) = account {
+            crate::check_account(account).map_err(|detail| CoreError::InvalidArgument {
+                name: "account".into(),
+                detail,
+            })?;
+        }
         let document = parse_bounded(bytes).map_err(invalid_input)?;
         let proof_text = |key: &str| {
             document
@@ -1229,10 +1339,7 @@ impl Endpoint for VerifyResource {
             })
             .map_err(invalid_input)?,
         };
-        let sentence = format!(
-            "{} Its status was not checked: status lists are not built yet.",
-            verdict.sentence()
-        );
+        let sentence = checked_lines(verdict, &document, account);
         let repr = text_repr(MEDIA_PLAIN, sentence);
         // A pure function of the credential, the clock given and the key history; with the
         // kernel's clock it is not.
@@ -1255,8 +1362,9 @@ impl Endpoint for VerifyResource {
                  cryptosuite it names if this host supports it: a credential in, a verdict \
                  sentence out. Checks the proof, that the proof's key belongs to \
                  the issuer, the issuer's key as of validFrom from the key history, and the \
-                 validity window. Nothing is fetched and nothing records who checked what. \
-                 Open: no capability required.",
+                 validity window, and, when an account is given, that the subject is that \
+                 account; one line per check, and withdrawal is said to be not checked. Nothing \
+                 is fetched and nothing records who checked what. Open: no capability required.",
             )
             .verb(Verb::Source)
             .input(
@@ -1276,7 +1384,21 @@ impl Endpoint for VerifyResource {
                     .class(XSD_DATE_TIME_STAMP)
                     .optional(),
             )
+            .input(
+                ArgSpec::new("account")
+                    .summary("a did:plc or did:web account to check the subject against; whether the reader controls it is not checked")
+                    .class(XSD_ANY_URI)
+                    .optional(),
+            )
             .output(MEDIA_PLAIN)
             .fails(FailureClass::Unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_account_summary_carries_the_warning() {
+        assert!(super::ACCOUNT_SUMMARY.ends_with(crate::ACCOUNT_WARNING));
     }
 }
