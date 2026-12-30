@@ -1,0 +1,32 @@
+{
+  "accepted": [
+    "did:plc:ewvi7nxzyoun6zhxrhs64oiz",
+    "did:plc:abcdefghijklmnopqrstuvwx",
+    "did:plc:234567234567234567234567",
+    "did:web:example.org",
+    "did:web:learner.example.org",
+    "did:web:a-b.example.co.uk"
+  ],
+  "refused": [
+    "did:plc:ewvi7nxzyoun6zhxrhs64oi",
+    "did:plc:ewvi7nxzyoun6zhxrhs64oiza",
+    "did:plc:EWVI7NXZYOUN6ZHXRHS64OIZ",
+    "did:plc:ewvi7nxzyoun6zhxrhs64oi1",
+    "did:plc:ewvi7nxzyoun6zhxrhs64oi8",
+    "did:plc:",
+    "did:web:",
+    "did:web:localhost",
+    "did:web:example.org%3A8080",
+    "did:web:example.org:user:alice",
+    "did:web:Example.org",
+    "did:web:-example.org",
+    "did:web:example-.org",
+    "did:web:example..org",
+    "did:web:192.168.0.1",
+    "did:web:exa mple.org",
+    "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+    "did:example:123",
+    "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz",
+    "ada.example.org"
+  ]
+}

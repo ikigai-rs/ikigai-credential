@@ -10,6 +10,9 @@
 //!    ways and with a negative control. Its `fetch` answers only from that directory and from the
 //!    schema vendored beside it (`tests/dcc/SOURCE.md`, checked by digest).
 //! 3. `a_badge_dcc_signs_verifies_here` verifies `dcc-signed.json` here, and refuses it changed.
+//!
+//! Each file also comes as `…-plc.json` and `…-web.json`: the same badge whose subject is a
+//! learner's chosen AT Protocol account (ledger #5451).
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use ikigai_credential::{issue, verify, EddsaRdfc2022, ProofOptions, Signer, Suites, Verdict};
@@ -41,8 +44,19 @@ fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
 }
 
+/// The subjects step 2 checks: a holder's did:key, and a learner's chosen AT Protocol account,
+/// a did:plc and a did:web (ledger #5451). Each name is the end of its file's name.
+const SUBJECTS: [(&str, &str); 3] = [
+    (
+        "",
+        "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+    ),
+    ("-plc", "did:plc:ewvi7nxzyoun6zhxrhs64oiz"),
+    ("-web", "did:web:learner.example.org"),
+];
+
 /// An Open Badges 3.0 `OpenBadgeCredential`, every node with an id, as the issue Sink makes it.
-fn badge() -> Value {
+fn badge(subject: &str) -> Value {
     json!({
         "@context": [
             "https://www.w3.org/ns/credentials/v2",
@@ -59,7 +73,7 @@ fn badge() -> Value {
         },
         "validFrom": "2026-11-01T00:00:00Z",
         "credentialSubject": {
-            "id": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+            "id": subject,
             "type": ["AchievementSubject"],
             "achievement": {
                 "id": "urn:credential:achievement:course:rdf-intro:release:2026-1",
@@ -109,11 +123,12 @@ async fn export_for_dcc() {
         verification_method: METHOD.into(),
         proof_purpose: "assertionMethod".into(),
     };
-    write(
-        "issued.json",
-        &issue(&badge(), &EddsaRdfc2022, &options, &Key(signing.clone())).unwrap(),
-    );
-    write("unsigned.json", &badge());
+    for (name, subject) in SUBJECTS {
+        let badge = badge(subject);
+        let issued = issue(&badge, &EddsaRdfc2022, &options, &Key(signing.clone())).unwrap();
+        write(&format!("issued{name}.json"), &issued);
+        write(&format!("unsigned{name}.json"), &badge);
+    }
     write("did.json", &did_document(&signing.verifying_key()));
     let mut map = serde_json::Map::new();
     for (n, url) in CONTEXTS.iter().enumerate() {
@@ -130,12 +145,6 @@ async fn export_for_dcc() {
 #[test]
 #[ignore = "step 3 of the DCC job; needs IKIGAI_DCC_DIR/dcc-signed.json from tests/dcc/run.mjs"]
 fn a_badge_dcc_signs_verifies_here() {
-    let signed: Value =
-        serde_json::from_slice(&std::fs::read(dir().join("dcc-signed.json")).unwrap()).unwrap();
-    assert_eq!(
-        signed["proof"]["cryptosuite"], "eddsa-rdfc-2022",
-        "{signed:#}"
-    );
     let public = signing_key().verifying_key();
     let check = |document: &Value| {
         verify(
@@ -149,12 +158,21 @@ fn a_badge_dcc_signs_verifies_here() {
         )
         .unwrap()
     };
-    assert_eq!(
-        check(&signed),
-        Verdict::Valid(EddsaRdfc2022::NAME.into()),
-        "{signed:#}"
-    );
-    let mut changed = signed.clone();
-    changed["name"] = "Advanced RDF".into();
-    assert!(matches!(check(&changed), Verdict::Invalid(_)));
+    for (name, subject) in SUBJECTS {
+        let file = dir().join(format!("dcc-signed{name}.json"));
+        let signed: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            signed["proof"]["cryptosuite"], "eddsa-rdfc-2022",
+            "{signed:#}"
+        );
+        assert_eq!(signed["credentialSubject"]["id"], subject);
+        assert_eq!(
+            check(&signed),
+            Verdict::Valid(EddsaRdfc2022::NAME.into()),
+            "{signed:#}"
+        );
+        let mut changed = signed.clone();
+        changed["name"] = "Advanced RDF".into();
+        assert!(matches!(check(&changed), Verdict::Invalid(_)));
+    }
 }

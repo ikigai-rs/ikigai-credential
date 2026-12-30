@@ -19,7 +19,7 @@ issues and verifies `eddsa-rdfc-2022` proofs over Open Badges 3.0 credentials (`
 offline and in JSON-LD safe mode, pinned by the W3C EdDSA vectors, and `resource::space` binds the
 issuer, achievement, credential, issue and verify resources below, signing through ikigai-sign's
 `urn:sign:sign` and writing one ikigai-log entry per issuance. A badge issued here verifies in
-SpruceID's `ssi`, and one `ssi` signs verifies here (`tests/independent_ssi.rs`, offline), and the
+SpruceID's `ssi`, and one `ssi` signs verifies here (`tests/independent_ssi.rs`, offline, with a `did:key`, a `did:plc` and a `did:web` subject), and the
 same holds both ways with the Digital Credentials Consortium's `verifier-core`, including its Open
 Badges 3.0 JSON Schema check (`tests/dcc/`, the `dcc-verifier-core` CI job, offline). Still
 planned: a vendored 1EdTech example, a persistent IRI minted through ikigai-name (ikigai-name 0.9.0 has no minting resource,
@@ -35,10 +35,10 @@ built (`resource::space`); the page and the status resources are planned.
 |---|---|
 | `urn:credential:issuer:name:{i}` | an issuer: the Open Badges `Profile` (name, URL, a `did:web` identifier). An open Source. Its key lives in ikigai-secret, never in this module |
 | `urn:credential:achievement:course:{c}:release:{r}` | the `Achievement` for a course release (name, description, criteria, alignment, image), composed from whatever describes that release, read through the kernel. An open Source |
-| `urn:credential:issue:enrollment:{n}` | the issue Sink, requiring `urn:cap:credential:issue`, `urn:cap:sign` and `urn:cap:log:write`. Sealed: it refuses (Conflict) unless the enrollment's completion rule holds, and once the enrollment has its credential; it signs through `urn:sign:sign` with the cryptosuite the issuer's key is configured for (and refuses a signature of another algorithm), and answers the new atom's name (`text/uri-list`); it writes one `urn:log:write` entry per issuance (who, the enrollment, the credential's IRI; never the subject). Planned: it assigns a status-list index, and gives the credential a persistent IRI through ikigai-name once that offers a minting resource |
+| `urn:credential:issue:enrollment:{n}` | the issue Sink, requiring `urn:cap:credential:issue`, `urn:cap:sign` and `urn:cap:log:write`. Sealed: it refuses (Conflict) unless the enrollment's completion rule holds, and once the enrollment has its credential; it signs through `urn:sign:sign` with the cryptosuite the issuer's key is configured for (and refuses a signature of another algorithm), and answers the new atom's name (`text/uri-list`); it writes one `urn:log:write` entry per issuance (who, the enrollment, the credential's IRI; never the subject). The subject is the holder's display name and one of a `did:key`, a salted, hashed email, or, only with `chosen=true`, the learner's public AT Protocol account (`account`, a `did:plc` or hostname-level `did:web`, form and length checked, nothing fetched): see [A learner's public account as the subject](#a-learners-public-account-as-the-subject). Planned: it assigns a status-list index, and gives the credential a persistent IRI through ikigai-name once that offers a minting resource |
 | `urn:credential:id:{id}` | a credential: an atom, written once by the issue Sink and never changed. A Source requiring `urn:cap:credential:read` |
 | `urn:credential:id:{id}:form:page` | the credential's public page (planned below) |
-| `urn:credential:verify` | the verifier: an open Source. A credential in, a verdict sentence out: the proof, checked with the cryptosuite it names if the host supports it (otherwise a sentence naming it and the supported list), that the proof's key belongs to the issuer and is configured for that cryptosuite, the issuer's key as of `validFrom`, the validity window, and (planned) the status read current |
+| `urn:credential:verify` | the verifier: an open Source. A credential in (and, optionally, an `account`), the verdict and one line per check out: the proof, checked with the cryptosuite it names if the host supports it (otherwise a sentence naming it and the supported list), that the proof's key belongs to the issuer and is configured for that cryptosuite, the issuer's key as of `validFrom`, the validity window, that the subject is the `account` when one is given, and withdrawal, said to be not checked until the status lists exist (planned: the status read current). Nothing is fetched |
 | `urn:credential:status:list:{l}` | a Bitstring Status List credential, one per purpose per issuer |
 | `urn:credential:status:credential:{id}:purpose:{p}` | the Sinks that revoke (permanent) or suspend (reversible) one credential |
 
@@ -104,6 +104,7 @@ need JCS canonicalization this crate does not do.
 - **No identifier that joins a person's credentials.** The subject is the holder's chosen display
   name plus either a `did:key` they control or a salted, hashed email (the Open Badges identity
   object), never an identifier we mint. Evidence is only what the holder chooses to make public.
+  The one exception is the learner's own choice: their public AT Protocol account (below).
 - **Say what it attests.** The page states what the credential attests and what it does not (for
   example: completed the course's exercises with evidence and met its mastery rules, self-paced; not
   an identity-proofed exam).
@@ -113,6 +114,28 @@ need JCS canonicalization this crate does not do.
   `https://ikigai-rs.dev/ns/credential#` (`VOCABULARY_TTL`), which a host that logs passes to
   ikigai-log's `Vocabulary::extend`.
 - **Bounded input.** JSON-LD nesting depth is bounded before any request input is parsed.
+
+## A learner's public account as the subject
+
+Decided by the owner on 2026-12-29 (ledger #5451): a learner who wants to publish a credential
+from their own public account on the AT Protocol network may choose that account's DID as the
+subject, so that the copy they publish proves itself. It is a choice they make when the
+credential is issued; the default stays a key they hold or a hashed email, and we run no account
+server.
+
+- The issue Sink takes `account`, a `did:plc` (`did:plc:` and 24 characters of `a`-`z`, `2`-`7`)
+  or a hostname-level `did:web` (a lowercase hostname, no port, no path), at most 261
+  characters, as `credentialSubject.id`, and only with `chosen=true`, the caller's word that the
+  learner chose it.
+- Before the choice, the learner is shown one warning (`ACCOUNT_WARNING`, also in the `account`
+  argument's description and in the refusal when `chosen` is missing): "Anyone can connect this
+  credential to the account, and a copy may remain after you delete it."
+- The verifier, given `account`, says on its own line whether the subject is that account; a
+  copy whose subject is another account is not valid for it. Withdrawal is said to be not
+  checked until the status lists (ledger #4146) exist.
+- No network request is made. Whether the reader controls the account is not checked here; that
+  is for a later item.
+- The issuance log line still never carries the subject, so it never carries the account.
 
 ## Status lists (planned, ledger #4146)
 

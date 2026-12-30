@@ -20,7 +20,7 @@ Adapted from the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSI
 | Private channel | [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-credential/security/advisories/new), for anything security-sensitive |
 | Target | WCAG 2.2 Level AA, for any page or terminal that presents this output |
 | Status | Evaluation in progress. No conformance claim. |
-| Last reviewed | 2026-12-03 |
+| Last reviewed | 2026-12-30 |
 | Next review | when the crate first emits an error sentence, a verdict, the credential page or terminal text |
 
 ## Commitment
@@ -65,7 +65,7 @@ has not been tested.
 - **Resource sentences** (`resource`): the issue Sink's refusals, for example "Enrollment e-1
   has not met its release's completion rule, so no credential is issued." and "Enrollment e-1
   already has its credential, urn:credential:id:…; a credential is issued once."; the verifier's
-  verdict, which always ends "Its status was not checked: status lists are not built yet.", and its
+  verdict, followed by one line per check (see "Verifier lines" below), and its
   key-history findings, for example "The credential is not valid: its issuer's key
   did:web:iriref.org#key-1 had expired at 2027-01-01T00:00:00Z, before its validFrom.", "its
   proof's key … belongs to …, not to its issuer …." and "its issuer's key … is not in this
@@ -83,6 +83,43 @@ has not been tested.
   `a_configured_cryptosuite_the_host_lacks_or_the_signer_cannot_use_is_refused`). When the issuance's log entry cannot be
   written, the Sink says "The credential … was issued, but its urn:log:write entry failed: …."
   (not yet exercised by a test).
+- **Verifier lines** (ledger #5451): after the verdict sentence, one line per check, each
+  starting with what was checked, then whether it was checked and what was found:
+  "The issuer's signature: checked; its eddsa-rdfc-2022 proof matches the issuer's key.",
+  "The dates: checked; it is within its validity period.", or, when the verdict is not valid,
+  "The issuer's signature and the dates: checking stopped at the reason above."; "The subject:
+  checked; it is the account did:plc:….", "The subject: checked; it is \"did:plc:…\", not the
+  account did:plc:….", "The subject: checked; the credential does not name exactly one subject,
+  so it is not the account did:plc:….", "The subject: not checked; no account was given." or "The subject: not
+  checked, because the credential is not valid."; and always "Withdrawal: not checked; status
+  lists are not built yet." A copy whose subject is another account reads "The credential is not
+  valid: its subject is another account than did:plc:…." The subject repeated from the request is
+  quoted with control characters escaped and cut at 64 characters. Lines are separated by a line
+  feed, so a screen reader pauses between them and `grep` finds each. Tested in
+  `crates/ikigai-credential/tests/resources.rs`
+  (`a_did_plc_account_the_learner_chose_is_the_subject_and_verifies`,
+  `a_did_web_account_the_learner_chose_is_the_subject_and_verifies`,
+  `a_copy_whose_subject_is_another_account_is_not_valid_for_this_account`,
+  `a_credential_with_two_subjects_is_not_one_accounts`,
+  `a_key_used_after_its_expiry_or_revoked_does_not_verify`).
+- **The account warning and account refusals** (ledger #5451): the one warning shown before a
+  learner chooses their public account as the subject, `ACCOUNT_WARNING`: "Anyone can connect
+  this credential to the account, and a copy may remain after you delete it." It is the end of
+  the issue Sink's `account` argument description, and the refusal when the choice is not
+  confirmed: "The account is named only when the learner chose it, after this warning: Anyone
+  can connect this credential to the account, and a copy may remain after you delete it. Give
+  chosen=true once they have." The form refusals name the account, say what form is expected and
+  give an example, for example "The account \"did:web:example.org:user:alice\" is not a did:web
+  the AT Protocol accepts: after did:web: comes a lowercase hostname, with no port and no path;
+  an account is a did:plc such as did:plc:ewvi7nxzyoun6zhxrhs64oiz, or a did:web such as
+  did:web:example.org.", "The account … is not a did:plc: after did:plc: come 24 characters of a
+  to z and 2 to 7; …", "The account … is neither a did:plc nor a did:web; …" and "The account
+  is longer than 261 characters; …". Also "The chosen argument goes with an account; give the
+  account the learner chose, or leave chosen out." and "Give one of did, email or account, not
+  more." Tested in `crates/ikigai-credential/tests/resources.rs`
+  (`an_account_is_named_only_when_the_learner_chose_it_after_the_warning`,
+  `account_forms_are_checked_with_no_network`) and in `src/resource.rs`
+  (`the_account_summary_carries_the_warning`).
 - **Signer-fault refusals**: the issue Sink says "The signing service urn:sign:sign returned
   no sig:value; fix the signing service.", "The signing service urn:sign:sign returned a
   sig:value that is not valid base64; fix the signing service.", or "The signing service
@@ -118,6 +155,8 @@ No conformance claim. The output today is sentences only; no page exists to eval
 | Check | Result | Evidence |
 |---|---|---|
 | Refusal and verdict sentences pinned by tests | Pass | `tests/eddsa_rdfc_2022.rs`, `tests/cryptosuite.rs` and `tests/resources.rs` assert the sentences listed under "In scope" |
+| Verifier lines and account sentences pinned by tests | Pass | `tests/resources.rs` asserts the full verifier answer for a did:plc, a did:web and another account's copy, the warning and each form refusal |
+| Verifier lines read by a screen reader | Blocked | no screen-reader session has been run on terminal output |
 | Credential page checked in a browser and by an automated engine | Blocked | no credential page exists yet |
 | Credential page read by a screen reader | Blocked | no credential page exists yet; no screen-reader session has been run |
 
@@ -162,6 +201,8 @@ output people read.
 - 2026-12-03: the cryptosuite sentences: a valid verdict names its suite; an unsupported or
   missing cryptosuite is refused naming it and the supported list; a key configured for another
   suite, a key the suite cannot read, and a signature of another algorithm.
+- 2026-12-30: the verifier's lines, one per check, replacing the closing status sentence; the
+  account warning and the account refusals (ledger #5451).
 
 ## References
 
