@@ -1398,3 +1398,37 @@ fn account_forms_are_checked_with_no_network() {
         CoreError::InvalidArgument { name, .. } if name == "account"
     ));
 }
+
+/// A credential about two subjects is not one account's, even when one of the two is the account.
+#[test]
+fn a_credential_with_two_subjects_is_not_one_accounts() {
+    struct Key(SigningKey);
+    impl Signer for Key {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+            use ed25519_dalek::Signer as _;
+            Ok(self.0.sign(message).to_bytes().to_vec())
+        }
+    }
+    let host = host();
+    let mut unsecured = host.issued_to_account("e-1", PLC);
+    unsecured.as_object_mut().unwrap().remove("proof");
+    let first = unsecured["credentialSubject"].clone();
+    let mut second = first.clone();
+    second["id"] = WEB.into();
+    unsecured["credentialSubject"] = json!([first, second]);
+    let options = ProofOptions {
+        created: "2026-11-27T12:00:00Z".into(),
+        verification_method: "did:web:iriref.org#key-1".into(),
+        proof_purpose: "assertionMethod".into(),
+    };
+    let two = issue(&unsecured, &EddsaRdfc2022, &options, &Key(signing(7))).unwrap();
+    let verdict = host.verify_for(&two, Some(PLC)).unwrap();
+    assert!(
+        verdict.starts_with(&format!(
+            "The credential is not valid: its subject is not the account {PLC}."
+        )) && verdict.contains(&format!(
+            "\nThe subject: checked; the credential does not name exactly one subject, so it is not the account {PLC}.\n"
+        )),
+        "{verdict}"
+    );
+}

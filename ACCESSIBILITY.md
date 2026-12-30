@@ -89,7 +89,8 @@ has not been tested.
   "The dates: checked; it is within its validity period.", or, when the verdict is not valid,
   "The issuer's signature and the dates: checking stopped at the reason above."; "The subject:
   checked; it is the account did:plc:….", "The subject: checked; it is \"did:plc:…\", not the
-  account did:plc:….", "The subject: not checked; no account was given." or "The subject: not
+  account did:plc:….", "The subject: checked; the credential does not name exactly one subject,
+  so it is not the account did:plc:….", "The subject: not checked; no account was given." or "The subject: not
   checked, because the credential is not valid."; and always "Withdrawal: not checked; status
   lists are not built yet." A copy whose subject is another account reads "The credential is not
   valid: its subject is another account than did:plc:…." The subject repeated from the request is
@@ -99,6 +100,7 @@ has not been tested.
   (`a_did_plc_account_the_learner_chose_is_the_subject_and_verifies`,
   `a_did_web_account_the_learner_chose_is_the_subject_and_verifies`,
   `a_copy_whose_subject_is_another_account_is_not_valid_for_this_account`,
+  `a_credential_with_two_subjects_is_not_one_accounts`,
   `a_key_used_after_its_expiry_or_revoked_does_not_verify`).
 - **The account warning and account refusals** (ledger #5451): the one warning shown before a
   learner chooses their public account as the subject, `ACCOUNT_WARNING`: "Anyone can connect

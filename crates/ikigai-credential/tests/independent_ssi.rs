@@ -54,7 +54,6 @@ fn resolver(public: &VerifyingKey) -> StaticDIDResolver {
     resolver
 }
 
-/// An Open Badges 3.0 `OpenBadgeCredential`, every node with an id, as the issue Sink makes it.
 /// The subjects a badge is checked with: a holder's did:key, and a learner's chosen AT Protocol
 /// account, a did:plc and a did:web (ledger #5451).
 const SUBJECTS: [&str; 3] = [
@@ -63,6 +62,7 @@ const SUBJECTS: [&str; 3] = [
     "did:web:learner.example.org",
 ];
 
+/// An Open Badges 3.0 `OpenBadgeCredential`, every node with an id, as the issue Sink makes it.
 fn badge(subject: &str) -> Value {
     json!({
         "@context": [

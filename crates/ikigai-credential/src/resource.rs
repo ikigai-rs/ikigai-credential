@@ -1241,7 +1241,7 @@ fn checked_lines(verdict: Verdict, document: &Value, account: Option<&str>) -> S
                 }
                 None => {
                     subject_line = Some(format!(
-                        "The subject: checked; it names no account, so it is not the account {account}."
+                        "The subject: checked; the credential does not name exactly one subject, so it is not the account {account}."
                     ));
                     Verdict::Invalid(format!("its subject is not the account {account}."))
                 }

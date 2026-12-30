@@ -110,6 +110,27 @@ const selfCheck = await verifyCredential({ credential: signed, knownDIDRegistrie
 check('verifier-core verifies the badge DCC signed', signatureValid(selfCheck), selfCheck);
 check('the badge DCC signed meets the OB3 JSON Schema, offline', schemaValid(selfCheck), selfCheck);
 
+// The same both ways for a learner's chosen AT Protocol account as the subject (ledger #5451): a
+// did:plc and a did:web. The subject is only named, so its DID is never looked up.
+for (const name of ['-plc', '-web']) {
+  const badge = read(`issued${name}.json`);
+  const subject = badge.credentialSubject.id;
+  const verified = await verifyCredential({ credential: badge, knownDIDRegistries: [] });
+  check(
+    `verifier-core verifies the badge ikigai-credential issued to ${subject}, and its schema`,
+    signatureValid(verified) && schemaValid(verified),
+    verified,
+  );
+  const moved = structuredClone(badge);
+  moved.credentialSubject.id = 'did:plc:abcdefghijklmnopqrstuvwx';
+  const movedResult = await verifyCredential({ credential: moved, knownDIDRegistries: [] });
+  check('verifier-core refuses it once its subject is another account', !signatureValid(movedResult), movedResult);
+  const byDcc = await vc.issue({ credential: read(`unsigned${name}.json`), suite, documentLoader });
+  writeFileSync(join(dir, `dcc-signed${name}.json`), JSON.stringify(byDcc, null, 2));
+  const byDccResult = await verifyCredential({ credential: byDcc, knownDIDRegistries: [] });
+  check(`verifier-core verifies the badge DCC signed for ${subject}`, signatureValid(byDccResult), byDccResult);
+}
+
 // Negative control for the schema check: verifier-core checks the schema only once the signature
 // holds, so DCC signs a badge whose achievement has no description (the schema requires one).
 const undescribed = read('unsigned.json');

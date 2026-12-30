@@ -105,6 +105,15 @@ need JCS canonicalization this crate does not do.
   name plus either a `did:key` they control or a salted, hashed email (the Open Badges identity
   object), never an identifier we mint. Evidence is only what the holder chooses to make public.
   The one exception is the learner's own choice: their public AT Protocol account (below).
+- **Say what it attests.** The page states what the credential attests and what it does not (for
+  example: completed the course's exercises with evidence and met its mastery rules, self-paced; not
+  an identity-proofed exam).
+- **Logs, not payloads.** Issuance and revocation are logged and attributed in ikigai-log; the
+  credential carries only its proof. A revocation's reason goes to the log, never into the list.
+  The entry's class and columns are declared in `src/vocabulary.ttl`, under
+  `https://ikigai-rs.dev/ns/credential#` (`VOCABULARY_TTL`), which a host that logs passes to
+  ikigai-log's `Vocabulary::extend`.
+- **Bounded input.** JSON-LD nesting depth is bounded before any request input is parsed.
 
 ## A learner's public account as the subject
 
@@ -127,15 +136,6 @@ server.
 - No network request is made. Whether the reader controls the account is not checked here; that
   is for a later item.
 - The issuance log line still never carries the subject, so it never carries the account.
-- **Say what it attests.** The page states what the credential attests and what it does not (for
-  example: completed the course's exercises with evidence and met its mastery rules, self-paced; not
-  an identity-proofed exam).
-- **Logs, not payloads.** Issuance and revocation are logged and attributed in ikigai-log; the
-  credential carries only its proof. A revocation's reason goes to the log, never into the list.
-  The entry's class and columns are declared in `src/vocabulary.ttl`, under
-  `https://ikigai-rs.dev/ns/credential#` (`VOCABULARY_TTL`), which a host that logs passes to
-  ikigai-log's `Vocabulary::extend`.
-- **Bounded input.** JSON-LD nesting depth is bounded before any request input is parsed.
 
 ## Status lists (planned, ledger #4146)
 
